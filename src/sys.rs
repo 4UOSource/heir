@@ -14,6 +14,16 @@ fn cvt(r: isize) -> io::Result<usize> {
     usize::try_from(r).map_err(|_| Error::last_os_error())
 }
 
+/// Repeats a call that a signal has interrupted.
+fn retry(mut call: impl FnMut() -> isize) -> io::Result<usize> {
+    loop {
+        match cvt(call()) {
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            r => return r,
+        }
+    }
+}
+
 fn socket(domain: c_int, kind: c_int, protocol: c_int) -> io::Result<OwnedFd> {
     // SAFETY: no pointers; a non-negative result is a new descriptor we own.
     unsafe {
@@ -244,8 +254,8 @@ pub fn set_address(index: u32, addr: Cidr, present: bool) -> io::Result<()> {
     let mut reply = [0u8; 1024];
     // SAFETY: both pointer/length pairs describe live buffers.
     let n = unsafe {
-        cvt(libc::send(fd.as_raw_fd(), msg.as_ptr().cast(), msg.len(), 0))?;
-        cvt(libc::recv(fd.as_raw_fd(), reply.as_mut_ptr().cast(), reply.len(), 0))?
+        retry(|| libc::send(fd.as_raw_fd(), msg.as_ptr().cast(), msg.len(), 0))?;
+        retry(|| libc::recv(fd.as_raw_fd(), reply.as_mut_ptr().cast(), reply.len(), 0))?
     };
     let kind = u16::from_ne_bytes([reply[4], reply[5]]);
     if n < 20 || c_int::from(kind) != libc::NLMSG_ERROR {

@@ -69,6 +69,7 @@ cargo test --locked --offline
 %changelog
 * Mon Dec 28 2026 4UOSource <339555751+4UOSource@users.noreply.github.com> - 0.2.2-1
 - Ignore advertisements that have none of our addresses
+- A signal no longer fails a running HTTP check
 
 * Mon Dec 28 2026 4UOSource <339555751+4UOSource@users.noreply.github.com> - 0.2.1-1
 - Take the address without a delay of 5 seconds after the interface came back

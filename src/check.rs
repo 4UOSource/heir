@@ -123,9 +123,12 @@ fn http(url: &str, deadline: Instant) -> Result<(), String> {
     let mut buf = [0; 64];
     while !head.contains(&b'\n') && head.len() < 512 {
         s.set_read_timeout(Some(left(deadline)?)).map_err(explain)?;
-        match s.read(&mut buf).map_err(explain)? {
-            0 => break,
-            n => head.extend(&buf[..n]),
+        match s.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => head.extend(&buf[..n]),
+            // A signal, such as SIGHUP for a reload, says nothing about the service.
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(explain(e)),
         }
     }
     let line = String::from_utf8_lossy(&head);
@@ -211,5 +214,22 @@ mod tests {
             Err("timed out".into())
         );
         assert!(start.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn signals_do_not_fail_a_check() {
+        use std::os::unix::thread::JoinHandleExt;
+        extern "C" fn nothing(_: libc::c_int) {}
+        let handler = nothing as extern "C" fn(libc::c_int);
+        // SAFETY: the handler does nothing.
+        unsafe { libc::signal(libc::SIGUSR1, handler as libc::sighandler_t) };
+        let c = check(&serve("HTTP/1.1 200 OK\r\n\r\n", 8));
+        let t = std::thread::spawn(move || run(&c));
+        while !t.is_finished() {
+            // SAFETY: the thread has not been joined yet, so its handle is valid.
+            unsafe { libc::pthread_kill(t.as_pthread_t(), libc::SIGUSR1) };
+            std::thread::sleep(Duration::from_millis(3));
+        }
+        assert_eq!(t.join().unwrap(), Ok(()));
     }
 }
