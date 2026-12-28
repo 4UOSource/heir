@@ -1,0 +1,26 @@
+# Check this file with: heir check-config /etc/heir/heir.toml
+
+metrics = "127.0.0.1:9650"        # "" turns metrics off
+
+[[instance]]
+name = "web"
+interface = "eth0"
+vrid = 51                         # the same on all nodes
+priority = 150                    # the highest healthy node holds the address
+addresses = ["10.0.0.100/24"]
+checks = ["nginx"]
+# advert_ms = 1000                # the same on all nodes
+# preempt = false                 # don't take the address back after a recovery
+# peers = ["10.0.0.2"]            # unicast, for networks without multicast
+# version = 2                     # for keepalived with its default settings
+# password = "secret"             # version 2 only: auth_type PASS
+
+[[check]]
+name = "nginx"
+http = "http://127.0.0.1/health"  # or: tcp = "127.0.0.1:80"
+                                  # or: command = ["/usr/bin/pgrep", "nginx"]
+interval_ms = 1000
+timeout_ms = 1000
+fall = 3
+rise = 2
+# penalty = 60                    # lower the priority instead of giving up the address

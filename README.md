@@ -1,0 +1,97 @@
+# heir
+
+heir keeps a virtual IP on a healthy Linux node. When the node that holds the
+address fails, another one inherits it. It speaks VRRP, so it can work next to
+keepalived while you replace it node by node.
+
+It can always say why the address is where it is:
+
+```
+$ heir explain
+web is BACKUP since 2026-12-28 09:02:11 UTC: healthy, listening for a master.
+This node does not hold 10.0.0.100/24 on eth0.
+Last heard: 10.0.0.2 with priority 100, 0.412 s ago.
+Check nginx: ok (ok).
+History (UTC):
+  2026-12-28 09:01:40  check nginx failed: HTTP status 503
+  2026-12-28 09:01:40  master -> fault: check nginx failed
+  2026-12-28 09:02:11  check nginx passes: ok
+  2026-12-28 09:02:11  fault -> backup: healthy, listening for a master
+```
+
+This is an early version. Try it on a test network before trusting it with
+anything important.
+
+## Start
+
+```
+cargo build --release
+sudo install target/release/heir /usr/local/bin/
+sudo install -D -m 600 heir.example.toml /etc/heir/heir.toml   # then edit it
+heir check-config
+sudo install -m 644 heir.service /etc/systemd/system/
+sudo systemctl enable --now heir
+```
+
+All options are in [heir.example.toml](heir.example.toml). heir needs root, or
+the capabilities `CAP_NET_ADMIN` and `CAP_NET_RAW`.
+
+| Command | What it does |
+|---|---|
+| `heir status` | the current state, `--json` for scripts |
+| `heir explain` | the reason for it and the history |
+| `heir check-config` | finds mistakes in the configuration |
+| `heir run` | runs the daemon in the foreground |
+
+Prometheus metrics are at `http://127.0.0.1:9650/metrics`. Good things to alert
+on: `heir_instance_state{state="fault"} == 1` and an increase of
+`heir_master_conflicts_total` or `heir_packets_rejected_total`.
+
+## Replacing keepalived
+
+Replace the backup node first. Use the same values on both sides:
+
+| keepalived | heir |
+|---|---|
+| `virtual_router_id` | `vrid` |
+| `priority` | `priority` |
+| `advert_int 1` | `advert_ms = 1000` |
+| `vrrp_version 2` (its default) | `version = 2` (heir defaults to 3) |
+| `auth_type PASS`, `auth_pass` | `password` |
+| `unicast_peer` | `peers` |
+| `nopreempt` | `preempt = false` |
+| `vrrp_script` | `[[check]]` |
+| a script with a negative `weight` | `penalty` |
+
+## Behaviour worth knowing
+
+- The address moves after about 3.6 missed `advert_ms` when a node dies, and
+  almost at once when heir is stopped or a check fails.
+- If something removes the address from the master, heir puts it back.
+- heir never removes an address that it did not add. It reports a fault instead.
+- After a crash, the next start removes the addresses that the old process left.
+- If the nodes cannot reach each other, both become master. VRRP cannot prevent
+  that. heir notices when the connection is back and records the conflict.
+- VRRP has no real authentication; the version 2 password is sent in the clear.
+  Allow protocol 112 only between the nodes.
+
+## Not there yet
+
+Load balancing (LVS), IPv6, reloading the configuration without a restart,
+HTTPS checks, notification scripts, moving addresses through cloud APIs.
+
+## Tests
+
+`cargo test` covers the protocol and the state machine. `tests/net.py` builds
+small networks out of namespaces and checks real failovers, including both
+directions against keepalived. Run it as root in a disposable container:
+
+```
+python3 tests/net.py target/debug/heir
+```
+
+## License
+
+Copyright (C) 2026 4UOSource. heir is free software under the
+[GNU General Public License](LICENSE), version 2 or, at your option, any later
+version. It comes without any warranty.

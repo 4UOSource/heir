@@ -1,0 +1,16 @@
+[Unit]
+Description=heir keeps a virtual IP on a healthy node
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+ExecStartPre=/usr/local/bin/heir check-config
+ExecStart=/usr/local/bin/heir run
+Restart=always
+RestartSec=1
+RuntimeDirectory=heir
+# Keep the note of which addresses are ours, so that a restart can clean up.
+RuntimeDirectoryPreserve=yes
+
+[Install]
+WantedBy=multi-user.target
