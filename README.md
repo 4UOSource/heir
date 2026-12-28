@@ -26,11 +26,21 @@ anything important.
 
 ## Start
 
+On x86-64, download the latest release. The binary is static and runs on any
+distribution:
+
 ```
-cargo build --release
-sudo install target/release/heir /usr/local/bin/
+curl -LO https://github.com/4UOSource/heir/releases/latest/download/heir-x86_64-linux.tar.gz
+tar xzf heir-x86_64-linux.tar.gz && cd heir
+```
+
+Elsewhere, build it with `cargo build --release` and use `target/release/heir`
+instead of `heir` below. Then, on each node:
+
+```
+sudo install heir /usr/local/bin/
 sudo install -D -m 600 heir.example.toml /etc/heir/heir.toml   # then edit it
-heir check-config
+sudo heir check-config
 sudo install -m 644 heir.service /etc/systemd/system/
 sudo systemctl enable --now heir
 ```
