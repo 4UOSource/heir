@@ -26,6 +26,8 @@ pub enum Reject {
     Password,
     Interval,
     UnknownPeer,
+    /// For another group of nodes: it has none of our addresses.
+    OtherAddresses,
 }
 
 impl Reject {
@@ -38,6 +40,7 @@ impl Reject {
             Reject::Password => "password",
             Reject::Interval => "interval",
             Reject::UnknownPeer => "unknown_peer",
+            Reject::OtherAddresses => "other_addresses",
         }
     }
 }

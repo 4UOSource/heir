@@ -55,20 +55,20 @@ and one free address to share. Install heir on every node.
 **CentOS Stream, RHEL, AlmaLinux, Rocky Linux 9:**
 
 ```
-sudo dnf install https://github.com/4UOSource/heir/releases/download/v0.2.1/heir-0.2.1-1.el9.x86_64.rpm
+sudo dnf install https://github.com/4UOSource/heir/releases/download/v0.2.2/heir-0.2.2-1.el9.x86_64.rpm
 ```
 
 **The same distributions, version 10:**
 
 ```
-sudo dnf install https://github.com/4UOSource/heir/releases/download/v0.2.1/heir-0.2.1-1.el10.x86_64.rpm
+sudo dnf install https://github.com/4UOSource/heir/releases/download/v0.2.2/heir-0.2.2-1.el10.x86_64.rpm
 ```
 
 **Debian and Ubuntu:**
 
 ```
-curl -LO https://github.com/4UOSource/heir/releases/download/v0.2.1/heir_0.2.1-1_amd64.deb
-sudo apt install ./heir_0.2.1-1_amd64.deb
+curl -LO https://github.com/4UOSource/heir/releases/download/v0.2.2/heir_0.2.2-1_amd64.deb
+sudo apt install ./heir_0.2.2-1_amd64.deb
 ```
 
 **Anything else on x86-64:** use the static binary as the
@@ -98,8 +98,10 @@ then run `sudo ufw reload`:
 -A ufw-before-input -p vrrp -j ACCEPT
 ```
 
-VRRP has no real protection against forged messages. Use it only in a network
-where you trust the other machines, or accept the protocol only from your nodes.
+VRRP has no real protection against forged messages. heir ignores messages that
+have none of its addresses, but anyone in the network can send one that does. Use
+VRRP only in a network where you trust the other machines, or accept the protocol
+only from your nodes.
 
 ## Configure two nodes
 
@@ -122,8 +124,10 @@ http = "http://127.0.0.1/"
 
 Use the same file on node2, but with `priority = 100`.
 
-`vrid` is a number from 1 to 255 that names this group of nodes. It must not be
+`vrid` is a number from 1 to 255 that names this group of nodes. It should not be
 used by another VRRP group in the same network, keepalived and routers included.
+If it is, heir ignores the other group as long as it has none of the same
+addresses, but other programs may be confused by heir.
 
 Check the file before you use it. heir names the line and the mistake:
 
@@ -181,6 +185,8 @@ Without this test, the mistake would have taken the address off the node:
   change them on all nodes right after one another.
 - While passwords differ, or only some nodes use `peers`, the nodes don't hear
   each other and more than one becomes master.
+- Nodes recognize each other by at least one common address. If you replace all of
+  them at once, each node works alone until the others have the new ones too.
 - A different `interface`, `vrid` or `version` makes heir let go of the address
   for a moment.
 - `metrics` and `runtime_dir` need `sudo systemctl restart heir`.
@@ -284,6 +290,9 @@ running, means that no messages arrive. Check, in this order:
 
 "Ignoring packets from ...: password" (or `version`, `checksum`) in the history
 means that messages arrive but do not fit the settings of this node.
+
+`other_addresses` means that the other node has none of the addresses of this
+one. Either `addresses` differ by mistake, or another group uses the same `vrid`.
 
 ### The state is FAULT
 

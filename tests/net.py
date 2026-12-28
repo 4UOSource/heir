@@ -281,6 +281,66 @@ def test_password(net):
     until("it is named", lambda: "password" in net.cli("b", "explain"))
 
 
+FORGE = """
+import socket, struct
+src, dst = socket.inet_aton("10.0.0.3"), socket.inet_aton("224.0.0.18")
+s = socket.socket(socket.AF_INET, socket.SOCK_RAW, 112)
+s.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 255)
+s.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, src)
+def send(priority, interval_cs, addresses):
+    body = b"".join(map(socket.inet_aton, addresses))
+    head = lambda c: struct.pack("!BBBBHH", 0x31, 51, priority, len(addresses), interval_cs, c)
+    data = src + dst + struct.pack("!BBH", 0, 112, 8 + len(body)) + head(0) + body
+    total = sum(struct.unpack(f"!{len(data) // 2}H", data))
+    while total > 0xffff:
+        total = (total & 0xffff) + (total >> 16)
+    s.sendto(head(~total & 0xffff) + body, ("224.0.0.18", 0))
+"""
+
+
+def forge(net, code):
+    """Sends hand-made advertisements from node c."""
+    subprocess.run(["ip", "netns", "exec", f"{net.id}c", "python3", "-c", FORGE + code], check=True)
+
+
+def test_strangers(net):
+    """Correct packets of another group cannot take the address away."""
+    pair(net)
+    with Untouched(net):
+        for priority, addresses in ((255, ["192.0.2.1"]), (0, ["192.0.2.1"]), (200, ["192.0.2.1", "192.0.2.2"])):
+            forge(net, f"for _ in range(50): send({priority}, 4095, {addresses})")
+    for n in "ab":
+        assert net.report(n)["rejected"] == {"other_addresses": 150}, net.report(n)["rejected"]
+        assert "does another group use the same vrid?" in net.cli(n, "explain")
+    # one shared address is enough to belong together
+    forge(net, f"send(200, 20, {['192.0.2.1', VIP]})")
+    until("a yields", lambda: net.report("a")["transitions"]["backup"] == 2, 2)
+
+
+def test_same_vrid(net):
+    """Two groups with the same vrid by mistake: both keep working."""
+    pair(net)
+    net.config("c", 200, advert=200, addresses=("10.0.0.200/24",))
+    with Untouched(net):
+        net.spawn("c", [HEIR, "run", f"{net.dir}/c.toml"])
+        until("c serves its own address", lambda: net.state("c") == "master", 3)
+        stays("everyone is content", lambda: net.owner() == "a" and net.state("c") == "master", 2)
+        assert "10.0.0.200" in net.addresses("c")
+
+
+def test_reload_replace(net):
+    """The only address is replaced by another one on both nodes."""
+    pair(net)
+    for n, priority in (("a", 150), ("b", 100)):
+        net.config(n, priority, addresses=("10.0.0.150/24",))
+        code, text = net.reload(n)
+        assert code == 0, text
+        time.sleep(1.5)
+    until("only a has the new one", lambda: "10.0.0.150" in net.addresses("a") and net.state("b") == "backup")
+    assert net.addresses("b") == {"10.0.0.2"}, net.addresses("b")
+    assert not net.has("a")
+
+
 def test_metrics(net):
     pair(net)
     text = sh(f"ip netns exec {net.id}a curl -s http://127.0.0.1:9650/metrics")

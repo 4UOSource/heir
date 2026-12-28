@@ -2,7 +2,7 @@
 %global debug_package %{nil}
 
 Name:           heir
-Version:        0.2.1
+Version:        0.2.2
 Release:        1%{?dist}
 Summary:        Keeps a virtual IP on a healthy node, and can explain why it is there
 
@@ -67,6 +67,9 @@ cargo test --locked --offline
 %config(noreplace) %attr(600,root,root) %{_sysconfdir}/heir/heir.toml
 
 %changelog
+* Mon Dec 28 2026 4UOSource <339555751+4UOSource@users.noreply.github.com> - 0.2.2-1
+- Ignore advertisements that have none of our addresses
+
 * Mon Dec 28 2026 4UOSource <339555751+4UOSource@users.noreply.github.com> - 0.2.1-1
 - Take the address without a delay of 5 seconds after the interface came back
 

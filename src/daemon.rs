@@ -474,7 +474,11 @@ impl Runner {
                     let n = self.rejected.entry(why).or_default();
                     *n += 1;
                     if *n == 1 {
-                        self.event(format!("ignoring packets from {peer}: {}", why.as_str()));
+                        let hint = match why {
+                            Reject::OtherAddresses => ", does another group use the same vrid?",
+                            _ => "",
+                        };
+                        self.event(format!("ignoring packets from {peer}: {}{hint}", why.as_str()));
                     }
                 }
             }
@@ -502,6 +506,11 @@ impl Runner {
             }
             if ad.password != self.cfg.password_bytes() {
                 return Err(Reject::Password);
+            }
+            // Without this, one stray packet with a high priority and a long
+            // interval would keep our addresses away for minutes.
+            if !ad.addresses.iter().any(|a| self.is_vip(*a)) {
+                return Err(Reject::OtherAddresses);
             }
             Ok(ad)
         };
