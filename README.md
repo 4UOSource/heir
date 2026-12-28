@@ -26,8 +26,13 @@ anything important.
 
 ## Start
 
-On x86-64, download the latest release. The binary is static and runs on any
-distribution:
+**The [user guide](docs/guide.md) leads through the setup of two nodes, with
+screens.** It also covers firewalls, monitoring and troubleshooting.
+
+There are packages for CentOS Stream, RHEL, AlmaLinux and Rocky Linux 9 and 10,
+and for Debian and Ubuntu, on the
+[release page](https://github.com/4UOSource/heir/releases/latest). On anything
+else with x86-64, use the static binary:
 
 ```
 curl -LO https://github.com/4UOSource/heir/releases/latest/download/heir-x86_64-linux.tar.gz
@@ -119,6 +124,11 @@ Replace the backup node first. Use the same values on both sides:
 
 Load balancing (LVS), IPv6, HTTPS checks, notification scripts, moving addresses
 through cloud APIs.
+
+## Packages
+
+[packaging](packaging/README.md) describes how the packages are built and
+published.
 
 ## Tests
 

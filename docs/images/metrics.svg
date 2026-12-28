@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 912 370" width="912" height="370" role="img" aria-label="node1: Prometheus metrics">
+<style>text{font:14px ui-monospace,SFMono-Regular,Menlo,Consolas,"DejaVu Sans Mono","Liberation Mono",monospace;fill:#c9d1d9;white-space:pre}.p{fill:#7ee787}.c{fill:#fff;font-weight:600}.t{fill:#8b949e;font-size:13px}.g{fill:#7ee787}.r{fill:#ff7b72}.m{fill:#8b949e}</style>
+<rect x=".5" y=".5" width="911" height="369" rx="10" fill="#0d1117" stroke="#30363d"/>
+<path d="M1 34.5H911" stroke="#30363d"/>
+<circle cx="18" cy="17.5" r="5.5" fill="#30363d"/>
+<circle cx="36" cy="17.5" r="5.5" fill="#30363d"/>
+<circle cx="54" cy="17.5" r="5.5" fill="#30363d"/>
+<text class="t" x="456.0" y="22" text-anchor="middle">node1: Prometheus metrics</text>
+<text x="18" y="65" xml:space="preserve"><tspan class="p">[root@node1 ~]# </tspan><tspan class="c">curl -s http://127.0.0.1:9650/metrics | grep -v &#x27;^#&#x27; | head -14</tspan></text>
+<text x="18" y="85" xml:space="preserve"><tspan class="">heir_instance_state{instance=&quot;web&quot;,state=&quot;fault&quot;} 0</tspan></text>
+<text x="18" y="105" xml:space="preserve"><tspan class="">heir_instance_state{instance=&quot;web&quot;,state=&quot;backup&quot;} 0</tspan></text>
+<text x="18" y="125" xml:space="preserve"><tspan class="">heir_instance_state{instance=&quot;web&quot;,state=&quot;master&quot;} 1</tspan></text>
+<text x="18" y="145" xml:space="preserve"><tspan class="">heir_instance_priority{instance=&quot;web&quot;} 200</tspan></text>
+<text x="18" y="165" xml:space="preserve"><tspan class="">heir_last_transition_timestamp_seconds{instance=&quot;web&quot;} 1798460521</tspan></text>
+<text x="18" y="185" xml:space="preserve"><tspan class="">heir_transitions_total{instance=&quot;web&quot;,to=&quot;backup&quot;} 2</tspan></text>
+<text x="18" y="205" xml:space="preserve"><tspan class="">heir_transitions_total{instance=&quot;web&quot;,to=&quot;fault&quot;} 1</tspan></text>
+<text x="18" y="225" xml:space="preserve"><tspan class="">heir_transitions_total{instance=&quot;web&quot;,to=&quot;master&quot;} 2</tspan></text>
+<text x="18" y="245" xml:space="preserve"><tspan class="">heir_adverts_sent_total{instance=&quot;web&quot;} 24</tspan></text>
+<text x="18" y="265" xml:space="preserve"><tspan class="">heir_adverts_received_total{instance=&quot;web&quot;} 11</tspan></text>
+<text x="18" y="285" xml:space="preserve"><tspan class="">heir_send_errors_total{instance=&quot;web&quot;} 0</tspan></text>
+<text x="18" y="305" xml:space="preserve"><tspan class="">heir_master_conflicts_total{instance=&quot;web&quot;} 0</tspan></text>
+<text x="18" y="325" xml:space="preserve"><tspan class="">heir_address_repairs_total{instance=&quot;web&quot;} 0</tspan></text>
+<text x="18" y="345" xml:space="preserve"><tspan class="">heir_check_up{check=&quot;nginx&quot;} 1</tspan></text>
+</svg>

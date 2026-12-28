@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 912 370" width="912" height="370" role="img" aria-label="node1 is healthy again and takes the address back">
+<style>text{font:14px ui-monospace,SFMono-Regular,Menlo,Consolas,"DejaVu Sans Mono","Liberation Mono",monospace;fill:#c9d1d9;white-space:pre}.p{fill:#7ee787}.c{fill:#fff;font-weight:600}.t{fill:#8b949e;font-size:13px}.g{fill:#7ee787}.r{fill:#ff7b72}.m{fill:#8b949e}</style>
+<rect x=".5" y=".5" width="911" height="369" rx="10" fill="#0d1117" stroke="#30363d"/>
+<path d="M1 34.5H911" stroke="#30363d"/>
+<circle cx="18" cy="17.5" r="5.5" fill="#30363d"/>
+<circle cx="36" cy="17.5" r="5.5" fill="#30363d"/>
+<circle cx="54" cy="17.5" r="5.5" fill="#30363d"/>
+<text class="t" x="456.0" y="22" text-anchor="middle">node1 is healthy again and takes the address back</text>
+<text x="18" y="65" xml:space="preserve"><tspan class="p">[root@node1 ~]# </tspan><tspan class="c">heir explain</tspan></text>
+<text x="18" y="85" xml:space="preserve"><tspan class="">web is </tspan><tspan class="g">MASTER</tspan><tspan class=""> since 2026-12-28 12:22:01 UTC: our priority 150 is above 100 of 10.77.0.12.</tspan></text>
+<text x="18" y="105" xml:space="preserve"><tspan class="">This node holds 10.77.0.100/24 on eth0.</tspan></text>
+<text x="18" y="125" xml:space="preserve"><tspan class="">Last heard: 10.77.0.12 with priority 100, 4.038 s ago.</tspan></text>
+<text x="18" y="145" xml:space="preserve"><tspan class="">Check nginx: </tspan><tspan class="g">ok</tspan><tspan class=""> (</tspan><tspan class="g">ok</tspan><tspan class="">).</tspan></text>
+<text x="18" y="165" xml:space="preserve"><tspan class="">History (UTC):</tspan></text>
+<text x="18" y="185" xml:space="preserve"><tspan class="">  2026-12-28 12:21:32  fault: check nginx has no result yet</tspan></text>
+<text x="18" y="205" xml:space="preserve"><tspan class="">  2026-12-28 12:21:32  check nginx </tspan><tspan class="g">passes</tspan><tspan class="">: </tspan><tspan class="g">ok</tspan><tspan class=""></tspan></text>
+<text x="18" y="225" xml:space="preserve"><tspan class="">  2026-12-28 12:21:32  fault -&gt; backup: healthy, listening for a master</tspan></text>
+<text x="18" y="245" xml:space="preserve"><tspan class="">  2026-12-28 12:21:36  backup -&gt; master: no other master was heard</tspan></text>
+<text x="18" y="265" xml:space="preserve"><tspan class="">  2026-12-28 12:21:49  check nginx </tspan><tspan class="r">failed</tspan><tspan class="">: Connection </tspan><tspan class="r">refused</tspan><tspan class=""> (os error 111)</tspan></text>
+<text x="18" y="285" xml:space="preserve"><tspan class="">  2026-12-28 12:21:49  master -&gt; fault: check nginx </tspan><tspan class="r">failed</tspan><tspan class=""></tspan></text>
+<text x="18" y="305" xml:space="preserve"><tspan class="">  2026-12-28 12:21:57  check nginx </tspan><tspan class="g">passes</tspan><tspan class="">: </tspan><tspan class="g">ok</tspan><tspan class=""></tspan></text>
+<text x="18" y="325" xml:space="preserve"><tspan class="">  2026-12-28 12:21:57  fault -&gt; backup: healthy, listening for a master</tspan></text>
+<text x="18" y="345" xml:space="preserve"><tspan class="">  2026-12-28 12:22:01  backup -&gt; master: our priority 150 is above 100 of 10.77.0.12</tspan></text>
+</svg>

@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 912 470" width="912" height="470" role="img" aria-label="nginx stops on node1, node2 takes the address">
+<style>text{font:14px ui-monospace,SFMono-Regular,Menlo,Consolas,"DejaVu Sans Mono","Liberation Mono",monospace;fill:#c9d1d9;white-space:pre}.p{fill:#7ee787}.c{fill:#fff;font-weight:600}.t{fill:#8b949e;font-size:13px}.g{fill:#7ee787}.r{fill:#ff7b72}.m{fill:#8b949e}</style>
+<rect x=".5" y=".5" width="911" height="469" rx="10" fill="#0d1117" stroke="#30363d"/>
+<path d="M1 34.5H911" stroke="#30363d"/>
+<circle cx="18" cy="17.5" r="5.5" fill="#30363d"/>
+<circle cx="36" cy="17.5" r="5.5" fill="#30363d"/>
+<circle cx="54" cy="17.5" r="5.5" fill="#30363d"/>
+<text class="t" x="456.0" y="22" text-anchor="middle">nginx stops on node1, node2 takes the address</text>
+<text x="18" y="65" xml:space="preserve"><tspan class="p">[root@node1 ~]# </tspan><tspan class="c">systemctl stop nginx</tspan></text>
+<text x="18" y="85" xml:space="preserve"><tspan class="p">[root@node1 ~]# </tspan><tspan class="c">heir explain</tspan></text>
+<text x="18" y="105" xml:space="preserve"><tspan class="">web is </tspan><tspan class="r">FAULT</tspan><tspan class=""> since 2026-12-28 12:21:49 UTC: check nginx </tspan><tspan class="r">failed</tspan><tspan class="">.</tspan></text>
+<text x="18" y="125" xml:space="preserve"><tspan class="">This node does not hold 10.77.0.100/24 on eth0.</tspan></text>
+<text x="18" y="145" xml:space="preserve"><tspan class="">Check nginx: </tspan><tspan class="r">FAILED</tspan><tspan class=""> (Connection </tspan><tspan class="r">refused</tspan><tspan class=""> (os error 111)).</tspan></text>
+<text x="18" y="165" xml:space="preserve"><tspan class="">History (UTC):</tspan></text>
+<text x="18" y="185" xml:space="preserve"><tspan class="">  2026-12-28 12:21:32  fault: check nginx has no result yet</tspan></text>
+<text x="18" y="205" xml:space="preserve"><tspan class="">  2026-12-28 12:21:32  check nginx </tspan><tspan class="g">passes</tspan><tspan class="">: </tspan><tspan class="g">ok</tspan><tspan class=""></tspan></text>
+<text x="18" y="225" xml:space="preserve"><tspan class="">  2026-12-28 12:21:32  fault -&gt; backup: healthy, listening for a master</tspan></text>
+<text x="18" y="245" xml:space="preserve"><tspan class="">  2026-12-28 12:21:36  backup -&gt; master: no other master was heard</tspan></text>
+<text x="18" y="265" xml:space="preserve"><tspan class="">  2026-12-28 12:21:49  check nginx </tspan><tspan class="r">failed</tspan><tspan class="">: Connection </tspan><tspan class="r">refused</tspan><tspan class=""> (os error 111)</tspan></text>
+<text x="18" y="285" xml:space="preserve"><tspan class="">  2026-12-28 12:21:49  master -&gt; fault: check nginx </tspan><tspan class="r">failed</tspan><tspan class=""></tspan></text>
+<text x="18" y="325" xml:space="preserve"><tspan class="p">[root@node2 ~]# </tspan><tspan class="c">heir status</tspan></text>
+<text x="18" y="345" xml:space="preserve"><tspan class="">web  </tspan><tspan class="g">MASTER</tspan><tspan class="">  for 4s  priority 100  eth0  10.77.0.100/24</tspan></text>
+<text x="18" y="365" xml:space="preserve"><tspan class="">    10.77.0.11 stepped down</tspan></text>
+<text x="18" y="385" xml:space="preserve"><tspan class="">check nginx  </tspan><tspan class="g">ok</tspan><tspan class=""></tspan></text>
+<text x="18" y="425" xml:space="preserve"><tspan class="p">$ </tspan><tspan class="c">curl -s http://10.77.0.100/</tspan></text>
+<text x="18" y="445" xml:space="preserve"><tspan class="">hello from node2</tspan></text>
+</svg>

@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 912 190" width="912" height="190" role="img" aria-label="node1: install the package">
+<style>text{font:14px ui-monospace,SFMono-Regular,Menlo,Consolas,"DejaVu Sans Mono","Liberation Mono",monospace;fill:#c9d1d9;white-space:pre}.p{fill:#7ee787}.c{fill:#fff;font-weight:600}.t{fill:#8b949e;font-size:13px}.g{fill:#7ee787}.r{fill:#ff7b72}.m{fill:#8b949e}</style>
+<rect x=".5" y=".5" width="911" height="189" rx="10" fill="#0d1117" stroke="#30363d"/>
+<path d="M1 34.5H911" stroke="#30363d"/>
+<circle cx="18" cy="17.5" r="5.5" fill="#30363d"/>
+<circle cx="36" cy="17.5" r="5.5" fill="#30363d"/>
+<circle cx="54" cy="17.5" r="5.5" fill="#30363d"/>
+<text class="t" x="456.0" y="22" text-anchor="middle">node1: install the package</text>
+<text x="18" y="65" xml:space="preserve"><tspan class="p">[root@node1 ~]# </tspan><tspan class="c">dnf install -y ./heir-0.2.0-1.el9.x86_64.rpm</tspan></text>
+<text x="18" y="85" xml:space="preserve"><tspan class="">Installed:</tspan></text>
+<text x="18" y="105" xml:space="preserve"><tspan class="">  heir-0.2.0-1.el9.x86_64</tspan></text>
+<text x="18" y="125" xml:space="preserve"><tspan class="">Complete!</tspan></text>
+<text x="18" y="145" xml:space="preserve"><tspan class="p">[root@node1 ~]# </tspan><tspan class="c">heir --version</tspan></text>
+<text x="18" y="165" xml:space="preserve"><tspan class="">heir 0.2.0</tspan></text>
+</svg>

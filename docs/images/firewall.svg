@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 912 170" width="912" height="170" role="img" aria-label="node2: a firewall blocks VRRP, so both nodes are master">
+<style>text{font:14px ui-monospace,SFMono-Regular,Menlo,Consolas,"DejaVu Sans Mono","Liberation Mono",monospace;fill:#c9d1d9;white-space:pre}.p{fill:#7ee787}.c{fill:#fff;font-weight:600}.t{fill:#8b949e;font-size:13px}.g{fill:#7ee787}.r{fill:#ff7b72}.m{fill:#8b949e}</style>
+<rect x=".5" y=".5" width="911" height="169" rx="10" fill="#0d1117" stroke="#30363d"/>
+<path d="M1 34.5H911" stroke="#30363d"/>
+<circle cx="18" cy="17.5" r="5.5" fill="#30363d"/>
+<circle cx="36" cy="17.5" r="5.5" fill="#30363d"/>
+<circle cx="54" cy="17.5" r="5.5" fill="#30363d"/>
+<text class="t" x="456.0" y="22" text-anchor="middle">node2: a firewall blocks VRRP, so both nodes are master</text>
+<text x="18" y="65" xml:space="preserve"><tspan class="p">[root@node2 ~]# </tspan><tspan class="c">heir explain | head -4</tspan></text>
+<text x="18" y="85" xml:space="preserve"><tspan class="">web is </tspan><tspan class="g">MASTER</tspan><tspan class=""> since 2026-12-28 12:22:13 UTC: 10.77.0.11 (priority 200) has been silent for 3.61 s.</tspan></text>
+<text x="18" y="105" xml:space="preserve"><tspan class="">This node holds 10.77.0.100/24 on eth0.</tspan></text>
+<text x="18" y="125" xml:space="preserve"><tspan class="">Last heard: 10.77.0.11 with priority 200, 6.775 s ago.</tspan></text>
+<text x="18" y="145" xml:space="preserve"><tspan class="">Check nginx: </tspan><tspan class="g">ok</tspan><tspan class=""> (</tspan><tspan class="g">ok</tspan><tspan class="">).</tspan></text>
+</svg>
