@@ -55,20 +55,20 @@ and one free address to share. Install heir on every node.
 **CentOS Stream, RHEL, AlmaLinux, Rocky Linux 9:**
 
 ```
-sudo dnf install https://github.com/4UOSource/heir/releases/download/v0.2.0/heir-0.2.0-1.el9.x86_64.rpm
+sudo dnf install https://github.com/4UOSource/heir/releases/download/v0.2.1/heir-0.2.1-1.el9.x86_64.rpm
 ```
 
 **The same distributions, version 10:**
 
 ```
-sudo dnf install https://github.com/4UOSource/heir/releases/download/v0.2.0/heir-0.2.0-1.el10.x86_64.rpm
+sudo dnf install https://github.com/4UOSource/heir/releases/download/v0.2.1/heir-0.2.1-1.el10.x86_64.rpm
 ```
 
 **Debian and Ubuntu:**
 
 ```
-curl -LO https://github.com/4UOSource/heir/releases/download/v0.2.0/heir_0.2.0-1_amd64.deb
-sudo apt install ./heir_0.2.0-1_amd64.deb
+curl -LO https://github.com/4UOSource/heir/releases/download/v0.2.1/heir_0.2.1-1_amd64.deb
+sudo apt install ./heir_0.2.1-1_amd64.deb
 ```
 
 **Anything else on x86-64:** use the static binary as the

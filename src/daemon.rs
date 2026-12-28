@@ -157,6 +157,7 @@ impl Runner {
             Ok(Some(i)) => i,
             Ok(None) => {
                 self.net = None;
+                self.hold = None; // whatever failed, it was on the old interface
                 self.link_fault = Some(format!("there is no interface {name}"));
                 return;
             }
@@ -193,6 +194,8 @@ impl Runner {
                 .as_ref()
                 .is_some_and(|n| n.index == found.index && n.source == source);
             if !same {
+                // A new interface or address: don't wait because of the old one.
+                self.hold = None;
                 match VrrpSocket::open(name, found.index, source, self.cfg.peers.is_empty()) {
                     Ok(socket) => {
                         self.net = Some(Net {

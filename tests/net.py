@@ -248,6 +248,22 @@ def test_link(net):
     until("a works on the new interface", lambda: net.owner() == "a")
 
 
+def test_claim_race(net):
+    """The interface goes away just when b wants to put the address on it.
+    Once it is back, b must not sit out the pause after a failed attempt."""
+    for _ in range(3):
+        pair(net, advert=300)
+        net.procs["a"].send_signal(signal.SIGTERM)
+        sh(f"ip -n {net.id}b link del eth0")
+        sh(f"ip -n {net.id}sw link add pb type veth peer name eth0 netns {net.id}b")
+        sh(f"ip -n {net.id}sw link set pb master sw0 up")
+        sh(f"ip -n {net.id}b addr add 10.0.0.2/24 dev eth0 && ip -n {net.id}b link set eth0 up")
+        took = until("b has the address", lambda: net.owner() == "b" and net.state("b") == "master")
+        assert took < 3, took
+        net.stop("a")
+        net.stop("b")
+
+
 def test_foreign(net):
     """An address that heir did not add is never removed by it."""
     sh(f"ip -n {net.id}a addr add {VIP}/24 dev eth0")
