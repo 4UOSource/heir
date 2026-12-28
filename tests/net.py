@@ -62,18 +62,21 @@ class Net:
         self.procs[n] = subprocess.Popen(
             ["ip", "netns", "exec", f"{self.id}{n}", *argv], stdout=log, stderr=log)
 
-    def heir(self, n, priority, extra="", tail="", advert=200, wait=True):
+    def config(self, n, priority=150, extra="", tail="", advert=200, addresses=(VIP + "/24",), name="web", vrid=51):
         with open(f"{self.dir}/{n}.toml", "w") as f:
             f.write(f"""runtime_dir = "{self.dir}/{n}"
 [[instance]]
-name = "web"
+name = "{name}"
 interface = "eth0"
-vrid = 51
+vrid = {vrid}
 priority = {priority}
 advert_ms = {advert}
-addresses = ["{VIP}/24"]
+addresses = {json.dumps(addresses)}
 {extra}
 {tail}""")
+
+    def heir(self, n, priority, extra="", tail="", advert=200, wait=True):
+        self.config(n, priority, extra, tail, advert)
         self.spawn(n, [HEIR, "run", f"{self.dir}/{n}.toml"])
         if wait:
             until(f"heir {n} answers", lambda: self.state(n))
@@ -98,6 +101,16 @@ vrrp_instance web {{
     def cli(self, n, *args):
         return subprocess.run([HEIR, *args, "--socket", f"{self.dir}/{n}/heir.sock"],
                               capture_output=True, text=True).stdout
+
+    def reload(self, n, *args):
+        """Returns the exit code and what heir reload printed."""
+        r = subprocess.run([HEIR, "reload", *args, "--socket", f"{self.dir}/{n}/heir.sock"],
+                           capture_output=True, text=True)
+        return r.returncode, r.stdout + r.stderr
+
+    def addresses(self, n):
+        out = json.loads(sh(f"ip -n {self.id}{n} -4 -j addr show eth0"))
+        return {a["local"] for i in out for a in i.get("addr_info", [])}
 
     def report(self, n):
         out = self.cli(n, "status", "--json")
@@ -263,6 +276,169 @@ def test_metrics(net):
         "import socket,time\ns=[socket.create_connection(('127.0.0.1',9650)) for _ in range(20)]\ntime.sleep(3)"])
     stays("a stays master", lambda: net.owner() == "a", 3)
     idle.wait()
+
+
+class Untouched:
+    """Fails if the kernel reports that the address left node n, even briefly,
+    or if any instance changed its state."""
+
+    def __init__(self, net, n="a", ip=VIP):
+        self.net, self.n, self.ip = net, n, ip
+
+    def __enter__(self):
+        self.before = [self.net.report(n)["transitions"] for n in "ab"]
+        self.path = f"{self.net.dir}/monitor"
+        self.p = subprocess.Popen(["ip", "-n", self.net.id + self.n, "monitor", "address"],
+                                  stdout=open(self.path, "w"))
+        time.sleep(0.3)
+
+    def __exit__(self, kind, *_):
+        if not kind:
+            time.sleep(1)
+        self.p.kill()
+        self.p.wait()
+        if not kind:
+            seen = open(self.path).read()
+            assert not [x for x in seen.splitlines() if "Deleted" in x and f"{self.ip}/" in x], seen
+            assert self.before == [self.net.report(n)["transitions"] for n in "ab"]
+
+
+def test_reload_in_place(net):
+    """Every setting that can change in place does, and nobody notices."""
+    pair(net)
+    tail = '[[check]]\nname = "app"\ncommand = ["true"]\ninterval_ms = 50\n'
+    with Untouched(net):
+        assert net.reload("a") == (0, "nothing has changed\n")
+        net.config("a", 160, 'preempt = false\nchecks = ["app"]', tail, advert=1000, name="www")
+        code, text = net.reload("a", "--dry-run")
+        assert code == 0 and "priority 150 -> 160" in text and "check app: new" in text, text
+        assert net.report("a")["priority"] == 150
+        code, text = net.reload("a")
+        assert code == 0 and "advert_ms 200 -> 1000" in text, text
+        time.sleep(3)  # b must have learned the slower rhythm
+    r = net.report("a")
+    assert (r["name"], r["priority"]) == ("www", 160), r
+    assert "configuration changed: name web -> www, priority 150 -> 160" in net.cli("a", "explain")
+    # and back again, this time by signal
+    with Untouched(net):
+        net.config("a")
+        net.procs["a"].send_signal(signal.SIGHUP)
+        until("the signal worked", lambda: net.report("a")["priority"] == 150)
+
+
+def test_reload_addresses(net):
+    """Addresses come and go one by one; the others stay."""
+    pair(net)
+    with Untouched(net):
+        net.config("a", addresses=(VIP + "/24", "10.0.0.101/24"))
+        assert net.reload("a")[0] == 0
+        until("it is added", lambda: "10.0.0.101" in net.addresses("a"), 1)
+        until("the client reaches it", lambda: net.ping("10.0.0.101"), 3)
+        net.config("a")
+        assert net.reload("a")[0] == 0
+        until("it is removed", lambda: "10.0.0.101" not in net.addresses("a"), 1)
+    # The kernel removes 10.9.0.2 together with 10.9.0.1, the first one in its
+    # subnet. heir has to put it back at once.
+    net.config("a", addresses=(VIP + "/24", "10.9.0.1/24", "10.9.0.2/24"))
+    assert net.reload("a")[0] == 0
+    net.config("a", addresses=(VIP + "/24", "10.9.0.2/24"))
+    assert net.reload("a")[0] == 0
+    assert net.addresses("a") == {"10.0.0.1", VIP, "10.9.0.2"}, net.addresses("a")
+    # a killed daemon still knows about addresses that came by reload
+    net.stop("a", signal.SIGKILL)
+    net.config("a", addresses=("10.0.0.105/24",))
+    net.spawn("a", [HEIR, "run", f"{net.dir}/a.toml"])
+    until("the old ones are gone", lambda: net.addresses("a") == {"10.0.0.1", "10.0.0.105"})
+
+
+def test_reload_moves(net):
+    """An address can move between instances; instances come and go."""
+    second = '[[instance]]\nname = "db"\ninterface = "eth0"\nvrid = 52\nadvert_ms = 200\naddresses = {}\n'
+    pair(net)
+    net.config("a", addresses=(VIP + "/24", "10.0.0.101/24"), tail=second.format('["10.0.0.102/24"]'))
+    assert net.reload("a")[0] == 0
+    until("all are there", lambda: net.addresses("a") == {"10.0.0.1", VIP, "10.0.0.101", "10.0.0.102"})
+    with Untouched(net):
+        net.config("a", tail=second.format('["10.0.0.102/24", "10.0.0.101/24"]'))
+        assert net.reload("a")[0] == 0
+        assert net.addresses("a") == {"10.0.0.1", VIP, "10.0.0.101", "10.0.0.102"}
+    with Untouched(net):
+        net.config("a")
+        assert net.reload("a")[0] == 0
+        assert net.addresses("a") == {"10.0.0.1", VIP}
+    # a new vrid is a new instance: this one does let go
+    net.config("a", vrid=77)
+    code, text = net.reload("a")
+    assert code == 0 and "gives up its addresses" in text, text
+    assert not net.has("a")
+
+
+def test_reload_refused(net):
+    """Whatever is wrong with the new file, the old settings stay in force."""
+    pair(net)
+    sh(f"ip -n {net.id}a addr add 10.0.0.120/24 dev eth0")
+    bad = '[[check]]\nname = "app"\ntcp = "127.0.0.1:1"\ninterval_ms = 50\n'
+    with Untouched(net):
+        for kw, expected in [
+            (dict(extra="priorty = 5"), "unknown field"),
+            (dict(priority=255), "priority must be"),
+            (dict(addresses=(VIP + "/24", "10.0.0.120/24")), "did not put it there"),
+            (dict(addresses=(VIP + "/24", "10.0.0.1/24")), "did not put it there"),
+            (dict(extra='checks = ["app"]', tail=bad), "check app fails right now"),
+        ]:
+            net.config("a", **kw)
+            code, text = net.reload("a")
+            assert code == 1 and expected in text, (kw, text)
+        net.procs["a"].send_signal(signal.SIGHUP)
+        time.sleep(0.5)
+        with open(f"{net.dir}/a.toml") as f:
+            text = f.read()
+        with open(f"{net.dir}/a.toml", "w") as f:
+            f.write('metrics = ""\n' + text)
+        assert "only be changed by a restart" in net.reload("a")[1]
+        with open(f"{net.dir}/a.toml", "w") as f:
+            f.write(text)
+        assert "warning: check app fails" in net.reload("a", "--dry-run")[1]
+        assert "10.0.0.120" in net.addresses("a")
+    assert "reload refused" in open(f"{net.dir}/a.log").read()
+    code, text = net.reload("a", "--force")
+    assert code == 0, text
+    until("the forced check moved the address", lambda: net.owner() == "b")
+    # the way back: a correct file heals it
+    net.config("a")
+    assert net.reload("a")[0] == 0
+    until("a is back", lambda: net.owner() == "a")
+
+
+def test_reload_priority(net):
+    """Lowering the priority hands the address over."""
+    pair(net)
+    net.config("a", 50)
+    assert net.reload("a")[0] == 0
+    until("b took over", lambda: net.owner() == "b", 2)
+    assert "our priority 100 is above 50 of 10.0.0.1" in net.cli("b", "explain")
+
+
+def test_reload_unicast(net):
+    """Both nodes switch to unicast without a change of master."""
+    pair(net, advert=1000)
+    with Untouched(net):
+        for n, p, peer in (("a", 150, "10.0.0.2"), ("b", 100, "10.0.0.1")):
+            net.config(n, p, f'peers = ["{peer}"]', advert=1000)
+            code, text = net.reload(n)
+            assert code == 0 and f"peers + {peer}" in text, text
+        time.sleep(4)
+    assert net.report("b")["last_heard"]["age_ms"] < 1500
+
+
+def test_reload_ka(net):
+    """What a keepalived backup does while the address lists differ."""
+    net.keepalived("b", 100, 3)
+    net.heir("a", 150, advert=1000)
+    until("a is master", lambda: net.owner() == "a", 15)
+    net.config("a", advert=1000, addresses=(VIP + "/24", "10.0.0.101/24"))
+    assert net.reload("a")[0] == 0
+    stays("only a serves", lambda: net.owner() == "a", 8)
 
 
 def interop(net, version, kbody="", hbody="", heir_first=True):

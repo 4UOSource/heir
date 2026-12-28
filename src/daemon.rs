@@ -1,5 +1,5 @@
 use crate::check::{self, Tracker};
-use crate::config::{Cidr, Config, Instance};
+use crate::config::{self, Check, Cidr, Config, Instance};
 use crate::machine::{Action, Health, Machine, State};
 use crate::packet::{self, Advert, GROUP, Reject};
 use crate::report::{self, Report};
@@ -10,8 +10,9 @@ use std::net::{Ipv4Addr, TcpListener};
 use std::os::fd::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender, SyncSender};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// How often to compare the interface with what it should look like.
@@ -21,8 +22,19 @@ const CLAIM_RETRY_MS: u64 = 5000;
 const EVENTS_KEPT: usize = 100;
 
 enum Msg {
-    Check(usize, Result<(), String>),
+    Check(u64, Result<(), String>),
     Query(Sender<Report>),
+    Config(Sender<Arc<Config>>),
+    Reload(Box<Reload>),
+}
+
+/// A configuration that has been read and tried out, ready to be applied.
+struct Reload {
+    config: Config,
+    /// First results of the checks that are new or changed.
+    results: BTreeMap<String, Result<(), String>>,
+    changes: Vec<String>,
+    reply: Sender<Result<(), String>>,
 }
 
 /// Sends messages to the main loop and wakes it from poll().
@@ -38,9 +50,9 @@ impl Mailbox {
         self.tx.send(m).is_ok() && matches!((&*self.bell).write(b"!"), Ok(_) | Err(_))
     }
 
-    fn query(&self) -> Option<Report> {
+    fn ask<T>(&self, question: impl FnOnce(Sender<T>) -> Msg) -> Option<T> {
         let (tx, rx) = mpsc::channel();
-        self.send(Msg::Query(tx));
+        self.send(question(tx));
         rx.recv_timeout(Duration::from_secs(2)).ok()
     }
 }
@@ -96,7 +108,8 @@ impl Runner {
     fn new(cfg: Instance, runtime_dir: &Path, log: Log) -> Runner {
         Runner {
             machine: Machine::new(cfg.version, cfg.advert_ms, cfg.preempt, cfg.priority),
-            marker: runtime_dir.join(format!("{}.addresses", cfg.name)),
+            // Not named after the instance, which a reload may rename.
+            marker: runtime_dir.join(format!("{}-{}.addresses", cfg.interface, cfg.vrid)),
             cfg,
             net: None,
             link_fault: None,
@@ -308,16 +321,21 @@ impl Runner {
         self.arp_at = vec![now, now + 100, now + 1000, now + 5000];
     }
 
+    /// Asks the kernel, because the socket may just be closed. 0 if it is gone.
+    fn index(&self) -> u32 {
+        match sys::interface(&self.cfg.interface) {
+            Ok(Some(i)) => i.index,
+            Ok(None) => 0,
+            Err(_) => self.net.as_ref().map_or(0, |n| n.index),
+        }
+    }
+
     fn release(&mut self) {
         self.arp_at.clear();
         if !self.owned {
             return;
         }
-        let index = match sys::interface(&self.cfg.interface) {
-            Ok(Some(i)) => i.index,
-            Ok(None) => 0,
-            Err(_) => self.net.as_ref().map_or(0, |n| n.index),
-        };
+        let index = self.index();
         let mut failed = None;
         for a in self.cfg.addresses.iter().filter(|_| index != 0) {
             if let Err(e) = sys::set_address(index, *a, false) {
@@ -330,6 +348,54 @@ impl Runner {
             self.owned = false;
             let _ = std::fs::remove_file(&self.marker);
         }
+    }
+
+    /// First half of a reload: lets go of addresses that are no longer ours.
+    /// All instances do this before any of them adds one, because an address
+    /// may move from one instance to another.
+    fn drop_addresses(&mut self, keep: &[Cidr]) {
+        if !self.owned {
+            return;
+        }
+        let index = self.index();
+        let gone: Vec<Cidr> = self
+            .cfg
+            .addresses
+            .iter()
+            .filter(|a| !keep.contains(a))
+            .copied()
+            .collect();
+        for a in gone {
+            if let Err(e) = sys::set_address(index, a, false) {
+                self.event(format!("cannot remove {a}: {e}"));
+            }
+        }
+    }
+
+    /// Second half of a reload: takes over the new settings in place.
+    fn adopt(&mut self, now: u64, new: Instance) {
+        let changes = config::changes(&self.cfg, &new);
+        if changes.is_empty() {
+            return;
+        }
+        let old = std::mem::replace(&mut self.cfg, new);
+        self.event(format!("configuration changed: {}", changes.join(", ")));
+        if self.owned && old.addresses != self.cfg.addresses {
+            // Adds all of them: the kernel may have removed more than we asked
+            // for, since secondary addresses go together with their primary one.
+            self.claim(now);
+        }
+        if old.peers.is_empty() != self.cfg.peers.is_empty() {
+            self.net = None; // look() opens a socket with or without multicast
+        }
+        self.mismatch = None;
+        self.machine.reconfigure(now, self.cfg.advert_ms, self.cfg.preempt);
+    }
+
+    fn stop(&mut self, now: u64, why: &str) {
+        let actions = self.machine.set_health(now, Health::Fault(why.into()));
+        self.apply(now, actions);
+        self.release();
     }
 
     fn advertise(&mut self, priority: u8) {
@@ -516,16 +582,128 @@ fn clean_up(dir: &Path, log: &Log) -> Result<(), String> {
     Ok(())
 }
 
-fn serve_control(listener: UnixListener, mail: Mailbox) {
+/// One running check. Dropping it ends its thread.
+struct Checker {
+    id: u64,
+    cfg: Check,
+    tracker: Tracker,
+    stop: Arc<AtomicBool>,
+}
+
+impl Checker {
+    fn start(id: u64, cfg: Check, mail: Mailbox) -> Checker {
+        let stop = Arc::new(AtomicBool::new(false));
+        let (c, stopped) = (cfg.clone(), stop.clone());
+        std::thread::spawn(move || {
+            while !stopped.load(Ordering::Relaxed) {
+                let start = Instant::now();
+                if !mail.send(Msg::Check(id, check::run(&c))) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(c.interval_ms.into()).saturating_sub(start.elapsed()));
+            }
+        });
+        Checker {
+            id,
+            tracker: Tracker::new(&cfg),
+            cfg,
+            stop,
+        }
+    }
+}
+
+impl Drop for Checker {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+/// The answer to `heir reload`: what changed or would change.
+fn reload(path: &Path, mail: &Mailbox, dry_run: bool, force: bool) -> Result<String, String> {
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    let _guard = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+    let busy = "the daemon does not answer";
+    let new = config::load(path)?;
+    let old = mail.ask(Msg::Config).ok_or(busy)?;
+    if new.runtime_dir != old.runtime_dir || new.metrics != old.metrics {
+        return Err("runtime_dir and metrics can only be changed by a restart".into());
+    }
+    let changes = config::diff(&old, &new);
+    if changes.is_empty() {
+        return Ok("nothing has changed\n".into());
+    }
+    // Try every check that is new, changed, or new to a running instance. A
+    // mistake in one would otherwise take the address away from all nodes.
+    let gained = |name: &String| {
+        new.instances.iter().filter(|n| n.checks.contains(name)).any(|n| {
+            old.instances
+                .iter()
+                .any(|o| o.key() == n.key() && !o.checks.contains(name))
+        })
+    };
+    let results: BTreeMap<_, _> = std::thread::scope(|scope| {
+        let running: Vec<_> = new
+            .checks
+            .iter()
+            .filter(|c| !old.checks.contains(c) || gained(&c.name))
+            .map(|c| (c.name.clone(), scope.spawn(|| check::run(c))))
+            .collect();
+        running
+            .into_iter()
+            .map(|(name, t)| (name, t.join().unwrap_or_else(|_| Err("the check crashed".into()))))
+            .collect()
+    });
+    let mut text = changes.join("\n") + "\n";
+    let failing: Vec<String> = results
+        .iter()
+        .filter_map(|(n, r)| Some(format!("check {n} fails right now: {}", r.as_ref().err()?)))
+        .collect();
+    if dry_run {
+        for f in failing {
+            text += &format!("warning: {f}\n");
+        }
+        return Ok(text);
+    }
+    if !failing.is_empty() && !force {
+        return Err(format!(
+            "{}\nnothing was changed; use --force to reload anyway",
+            failing.join("\n")
+        ));
+    }
+    mail.ask(|reply| {
+        Msg::Reload(Box::new(Reload {
+            config: new,
+            results,
+            changes,
+            reply,
+        }))
+    })
+    .ok_or(busy)??;
+    Ok(text)
+}
+
+fn serve_control(listener: UnixListener, mail: Mailbox, path: PathBuf) {
     for stream in listener.incoming() {
         let Ok(mut s) = stream else {
             std::thread::sleep(Duration::from_millis(100));
             continue;
         };
-        let _ = s.set_write_timeout(Some(Duration::from_secs(2)));
-        if let Some(r) = mail.query() {
-            let _ = s.write_all(&serde_json::to_vec(&r).unwrap_or_default());
-        }
+        // A thread each: a reload may wait for slow checks.
+        let (mail, path) = (mail.clone(), path.clone());
+        std::thread::spawn(move || {
+            let _ = s.set_read_timeout(Some(Duration::from_secs(1)));
+            let _ = s.set_write_timeout(Some(Duration::from_secs(2)));
+            let mut buf = [0; 64];
+            let n = s.read(&mut buf).unwrap_or(0);
+            let reply = match &buf[..n] {
+                b"status\n" => mail.ask(Msg::Query).and_then(|r| serde_json::to_vec(&r).ok()),
+                b"reload\n" => serde_json::to_vec(&reload(&path, &mail, false, false)).ok(),
+                b"reload force\n" => serde_json::to_vec(&reload(&path, &mail, false, true)).ok(),
+                b"reload dry-run\n" => serde_json::to_vec(&reload(&path, &mail, true, false)).ok(),
+                _ => None,
+            };
+            let _ = s.write_all(&reply.unwrap_or_default());
+        });
     }
 }
 
@@ -542,7 +720,7 @@ fn serve_metrics(listener: TcpListener, mail: Mailbox) {
         let (code, body) = if !buf[..n].starts_with(b"GET /metrics") {
             ("404 Not Found", "see /metrics\n".to_string())
         } else {
-            match mail.query() {
+            match mail.ask(Msg::Query) {
                 Some(r) => ("200 OK", r.metrics()),
                 None => ("503 Service Unavailable", String::new()),
             }
@@ -555,7 +733,124 @@ fn serve_metrics(listener: TcpListener, mail: Mailbox) {
     }
 }
 
-pub fn run(config: Config) -> Result<(), String> {
+struct Daemon {
+    config: Arc<Config>,
+    runners: Vec<Runner>,
+    checkers: Vec<Checker>,
+    next_id: u64,
+    mail: Mailbox,
+    log: Log,
+    started: u64,
+}
+
+impl Daemon {
+    fn start_check(&mut self, cfg: Check) -> Checker {
+        self.next_id += 1;
+        Checker::start(self.next_id, cfg, self.mail.clone())
+    }
+
+    fn check_result(&mut self, id: u64, result: Result<(), String>) {
+        // Results of checks that a reload has ended are ignored.
+        let Some(c) = self.checkers.iter_mut().find(|c| c.id == id) else {
+            return;
+        };
+        if c.tracker.record(result) {
+            let word = if c.tracker.up == Some(true) { "passes" } else { "failed" };
+            let text = format!("check {} {word}: {}", c.cfg.name, c.tracker.detail);
+            for r in self.runners.iter_mut().filter(|r| r.cfg.checks.contains(&c.cfg.name)) {
+                r.event(text.clone());
+            }
+        }
+    }
+
+    fn report(&self, now: u64) -> Report {
+        let checks = self.checkers.iter().map(|c| report::Check {
+            name: c.cfg.name.clone(),
+            up: c.tracker.up,
+            detail: c.tracker.detail.clone(),
+            penalty: c.cfg.penalty,
+            instances: self
+                .runners
+                .iter()
+                .filter(|r| r.cfg.checks.contains(&c.cfg.name))
+                .map(|r| r.cfg.name.clone())
+                .collect(),
+        });
+        Report {
+            version: env!("CARGO_PKG_VERSION").into(),
+            now: unix_now(),
+            started: self.started,
+            checks: checks.collect(),
+            instances: self.runners.iter().map(|r| r.report(now)).collect(),
+        }
+    }
+
+    /// Refuses addresses that are on an interface without being ours: we
+    /// would remove them later.
+    fn check_foreign(&self, new: &Config) -> Result<(), String> {
+        for i in &new.instances {
+            let Ok(Some(found)) = sys::interface(&i.interface) else {
+                continue;
+            };
+            for a in &i.addresses {
+                let ours = self
+                    .runners
+                    .iter()
+                    .any(|r| r.owned && r.cfg.interface == i.interface && r.is_vip(a.ip));
+                if !ours && found.addresses.iter().any(|f| f.ip == a.ip) {
+                    return Err(format!(
+                        "{} is already on {}, but heir did not put it there\nnothing was changed",
+                        a.ip, i.interface
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn reload(&mut self, now: u64, new: Config, results: BTreeMap<String, Result<(), String>>) -> Result<(), String> {
+        self.check_foreign(&new)?;
+
+        let mut old = std::mem::take(&mut self.checkers);
+        for c in &new.checks {
+            let checker = match old.iter().position(|o| o.cfg == *c) {
+                Some(at) => old.swap_remove(at),
+                None => {
+                    let mut checker = self.start_check(c.clone());
+                    if let Some(r) = results.get(&c.name) {
+                        checker.tracker.record(r.clone());
+                    }
+                    checker
+                }
+            };
+            self.checkers.push(checker);
+        }
+
+        let mut old = std::mem::take(&mut self.runners);
+        for r in &mut old {
+            match new.instances.iter().find(|n| n.key() == r.cfg.key()) {
+                Some(n) => r.drop_addresses(&n.addresses),
+                None => r.stop(now, "removed from the configuration"),
+            }
+        }
+        for n in &new.instances {
+            let runner = match old.iter().position(|r| r.cfg.key() == n.key()) {
+                Some(at) => {
+                    let mut r = old.swap_remove(at);
+                    r.adopt(now, n.clone());
+                    r
+                }
+                None => Runner::new(n.clone(), &new.runtime_dir, self.log.clone()),
+            };
+            self.runners.push(runner);
+        }
+        self.config = Arc::new(new);
+        Ok(())
+    }
+}
+
+pub fn run(path: &Path) -> Result<(), String> {
+    let config = config::load(path)?;
     let dir = config.runtime_dir.clone();
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let socket_path = dir.join("heir.sock");
@@ -583,95 +878,79 @@ pub fn run(config: Config) -> Result<(), String> {
         .and(ear.set_nonblocking(true))
         .map_err(|e| e.to_string())?;
     let bell = Arc::new(bell);
-    sys::catch_stop_signals(bell.as_raw_fd());
+    sys::catch_signals(bell.as_raw_fd());
     let (tx, rx) = mpsc::channel();
     let mail = Mailbox { tx, bell };
 
-    let mut trackers: Vec<Tracker> = config.checks.iter().map(Tracker::new).collect();
-    for (n, c) in config.checks.iter().cloned().enumerate() {
-        let mail = mail.clone();
-        std::thread::spawn(move || {
-            loop {
-                let start = Instant::now();
-                if !mail.send(Msg::Check(n, check::run(&c))) {
-                    return;
-                }
-                std::thread::sleep(Duration::from_millis(c.interval_ms.into()).saturating_sub(start.elapsed()));
-            }
-        });
-    }
-    let m = mail.clone();
-    std::thread::spawn(move || serve_control(control, m));
+    let (m, p) = (mail.clone(), path.to_path_buf());
+    std::thread::spawn(move || serve_control(control, m, p));
     if let Some(l) = metrics {
-        std::thread::spawn(move || serve_metrics(l, mail));
+        let m = mail.clone();
+        std::thread::spawn(move || serve_metrics(l, m));
     }
 
-    let started = unix_now();
     let epoch = Instant::now();
     let clock = || epoch.elapsed().as_millis() as u64;
-    let mut runners: Vec<Runner> = config
-        .instances
-        .iter()
-        .map(|i| Runner::new(i.clone(), &dir, log.clone()))
-        .collect();
+    let mut d = Daemon {
+        runners: config
+            .instances
+            .iter()
+            .map(|i| Runner::new(i.clone(), &dir, log.clone()))
+            .collect(),
+        checkers: vec![],
+        next_id: 0,
+        config: Arc::new(config),
+        mail,
+        log,
+        started: unix_now(),
+    };
+    for c in d.config.clone().checks.iter() {
+        let checker = d.start_check(c.clone());
+        d.checkers.push(checker);
+    }
     let mut next_look = 0;
-    log.say(format!("heir {} started", env!("CARGO_PKG_VERSION")));
+    d.log.say(format!("heir {} started", env!("CARGO_PKG_VERSION")));
 
     while !sys::stop_requested() {
         let now = clock();
-        let next = runners
+        let next = d
+            .runners
             .iter()
             .flat_map(|r| r.machine.deadline.into_iter().chain(r.arp_at.first().copied()))
             .fold(next_look, u64::min);
         let mut fds = vec![ear.as_raw_fd()];
-        fds.extend(runners.iter().filter_map(|r| r.net.as_ref()).map(|n| n.socket.fd()));
+        fds.extend(d.runners.iter().filter_map(|r| r.net.as_ref()).map(|n| n.socket.fd()));
         if let Err(e) = sys::wait(&fds, next.saturating_sub(now)) {
-            log.say(format!("poll: {e}"));
+            d.log.say(format!("poll: {e}"));
             std::thread::sleep(Duration::from_millis(10));
         }
 
         // Packets first: after a pause, a waiting advert must beat the timer.
         let now = clock();
-        for r in &mut runners {
+        for r in &mut d.runners {
             r.receive(now);
         }
         while matches!(ear.read(&mut [0; 256]), Ok(1..)) {}
+        if sys::reload_requested() {
+            let (mail, log, path) = (d.mail.clone(), d.log.clone(), path.to_path_buf());
+            std::thread::spawn(move || {
+                if let Err(e) = reload(&path, &mail, false, false) {
+                    log.say(format!("reload refused: {e}"));
+                }
+            });
+        }
         for m in rx.try_iter() {
             match m {
-                Msg::Check(n, result) => {
-                    if trackers[n].record(result) {
-                        let c = &config.checks[n];
-                        let word = if trackers[n].up == Some(true) {
-                            "passes"
-                        } else {
-                            "failed"
-                        };
-                        let text = format!("check {} {word}: {}", c.name, trackers[n].detail);
-                        for r in runners.iter_mut().filter(|r| r.cfg.checks.contains(&c.name)) {
-                            r.event(text.clone());
-                        }
+                Msg::Check(id, result) => d.check_result(id, result),
+                Msg::Query(reply) => drop(reply.send(d.report(now))),
+                Msg::Config(reply) => drop(reply.send(d.config.clone())),
+                Msg::Reload(r) => {
+                    let done = d.reload(now, r.config, r.results);
+                    if done.is_ok() {
+                        next_look = now;
+                        d.log.say(format!("configuration reloaded: {}", r.changes.join("; ")));
                     }
-                }
-                Msg::Query(reply) => {
-                    let checks = config.checks.iter().zip(&trackers).map(|(c, t)| report::Check {
-                        name: c.name.clone(),
-                        up: t.up,
-                        detail: t.detail.clone(),
-                        penalty: c.penalty,
-                        instances: config
-                            .instances
-                            .iter()
-                            .filter(|i| i.checks.contains(&c.name))
-                            .map(|i| i.name.clone())
-                            .collect(),
-                    });
-                    let _ = reply.send(Report {
-                        version: env!("CARGO_PKG_VERSION").into(),
-                        now: unix_now(),
-                        started,
-                        checks: checks.collect(),
-                        instances: runners.iter().map(|r| r.report(now)).collect(),
-                    });
+                    let _ = r.reply.send(done);
                 }
             }
         }
@@ -679,13 +958,12 @@ pub fn run(config: Config) -> Result<(), String> {
         if looking {
             next_look = now + LOOK_EVERY_MS;
         }
-        let verdicts = config
-            .checks
+        let verdicts = d
+            .checkers
             .iter()
-            .zip(&trackers)
-            .map(|(c, t)| (c.name.clone(), (t.up, c.penalty)))
+            .map(|c| (c.cfg.name.clone(), (c.tracker.up, c.cfg.penalty)))
             .collect();
-        for r in &mut runners {
+        for r in &mut d.runners {
             if looking {
                 r.look(now);
             }
@@ -705,14 +983,19 @@ pub fn run(config: Config) -> Result<(), String> {
     }
 
     let now = clock();
-    for r in &mut runners {
-        let actions = r.machine.set_health(now, Health::Fault("heir is stopping".into()));
-        r.apply(now, actions);
-        r.release();
+    for r in &mut d.runners {
+        r.stop(now, "heir is stopping");
     }
     let _ = std::fs::remove_file(&socket_path);
-    log.say("heir stopped".into());
-    drop((runners, log));
-    let _ = logger.join();
+    d.log.say("heir stopped".into());
+    // The logger ends when nobody can write to it any more; don't wait for
+    // threads that still hold a copy.
+    drop(d);
+    for _ in 0..50 {
+        if logger.is_finished() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
     Ok(())
 }

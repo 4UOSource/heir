@@ -103,6 +103,16 @@ impl Machine {
         Action::Changed { from, to, reason }
     }
 
+    /// Takes over new settings. A master announces them at once, so that the
+    /// others wait for the new interval and not for the old one.
+    pub fn reconfigure(&mut self, now: u64, interval_ms: u32, preempt: bool) {
+        self.interval = u64::from(interval_ms);
+        self.preempt = preempt;
+        if self.state == State::Master {
+            self.deadline = Some(now);
+        }
+    }
+
     pub fn set_health(&mut self, now: u64, health: Health) -> Vec<Action> {
         match (health, self.state) {
             (Health::Fault(_), State::Fault) => vec![],
@@ -302,5 +312,14 @@ mod tests {
         let mut m = Machine::new(2, 5000, true, 100);
         m.set_health(0, Health::Ok(100));
         assert_eq!(m.deadline, Some(15_609));
+    }
+
+    #[test]
+    fn a_slower_master_is_announced_before_anyone_gives_up_on_it() {
+        let mut m = master(100);
+        m.reconfigure(5000, 10_000, true);
+        assert_eq!(m.on_time(5000), [Action::Advertise(100)]);
+        assert_eq!(m.deadline, Some(15_000));
+        assert_eq!(m.state, State::Master);
     }
 }

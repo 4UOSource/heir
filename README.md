@@ -40,12 +40,40 @@ the capabilities `CAP_NET_ADMIN` and `CAP_NET_RAW`.
 |---|---|
 | `heir status` | the current state, `--json` for scripts |
 | `heir explain` | the reason for it and the history |
+| `heir reload` | applies the changed configuration without a restart |
 | `heir check-config` | finds mistakes in the configuration |
 | `heir run` | runs the daemon in the foreground |
 
 Prometheus metrics are at `http://127.0.0.1:9650/metrics`. Good things to alert
 on: `heir_instance_state{state="fault"} == 1` and an increase of
 `heir_master_conflicts_total` or `heir_packets_rejected_total`.
+
+## Changing the configuration
+
+Edit the file, look at what would change, then apply it:
+
+```
+$ sudo heir reload --dry-run
+instance web (vrid 51 on eth0): priority 150 -> 120
+instance web (vrid 51 on eth0): addresses + 10.0.0.101/24
+$ sudo heir reload
+```
+
+`systemctl reload heir` and SIGHUP do the same. The master stays master and
+keeps its addresses, unless the change itself says otherwise, such as a priority
+below that of another node.
+
+- If the file has a mistake, or an address in it is already in use on the
+  interface, nothing is changed.
+- New and changed checks are tried first. If one fails, nothing is changed
+  either; `--force` overrides that.
+- A different `interface`, `vrid` or `version` makes it a new instance: the old
+  one gives up its addresses and the new one waits for a master first.
+- `runtime_dir` and `metrics` need a restart.
+- Settings that nodes must share (`advert_ms`, `password`, `peers`, `addresses`)
+  should be changed on all of them right after one another. While passwords
+  differ, or only some nodes use `peers`, the nodes don't hear each other and
+  more than one becomes master.
 
 ## Replacing keepalived
 
@@ -77,8 +105,8 @@ Replace the backup node first. Use the same values on both sides:
 
 ## Not there yet
 
-Load balancing (LVS), IPv6, reloading the configuration without a restart,
-HTTPS checks, notification scripts, moving addresses through cloud APIs.
+Load balancing (LVS), IPv6, HTTPS checks, notification scripts, moving addresses
+through cloud APIs.
 
 ## Tests
 

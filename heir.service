@@ -6,6 +6,7 @@ After=network-online.target
 [Service]
 ExecStartPre=/usr/local/bin/heir check-config
 ExecStart=/usr/local/bin/heir run
+ExecReload=/usr/local/bin/heir reload
 Restart=always
 RestartSec=1
 RuntimeDirectory=heir

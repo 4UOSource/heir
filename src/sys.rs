@@ -284,25 +284,33 @@ pub fn kill_group(pid: u32) {
 }
 
 static STOP: AtomicBool = AtomicBool::new(false);
+static RELOAD: AtomicBool = AtomicBool::new(false);
 static WAKE: AtomicI32 = AtomicI32::new(-1);
 
-extern "C" fn on_signal(_: c_int) {
-    STOP.store(true, Ordering::Relaxed);
+extern "C" fn on_signal(signal: c_int) {
+    let flag = if signal == libc::SIGHUP { &RELOAD } else { &STOP };
+    flag.store(true, Ordering::Relaxed);
     // SAFETY: write is async-signal-safe and the byte is a constant.
     unsafe { libc::write(WAKE.load(Ordering::Relaxed), b"!".as_ptr().cast(), 1) };
 }
 
-/// Makes SIGTERM and SIGINT set the stop flag and write to `wake`.
-pub fn catch_stop_signals(wake: RawFd) {
+/// Makes SIGTERM, SIGINT and SIGHUP set their flag and write to `wake`.
+pub fn catch_signals(wake: RawFd) {
     WAKE.store(wake, Ordering::Relaxed);
     let handler = on_signal as extern "C" fn(c_int);
     // SAFETY: the handler only uses an atomic and write().
     unsafe {
         libc::signal(libc::SIGTERM, handler as libc::sighandler_t);
         libc::signal(libc::SIGINT, handler as libc::sighandler_t);
+        libc::signal(libc::SIGHUP, handler as libc::sighandler_t);
     }
 }
 
 pub fn stop_requested() -> bool {
     STOP.load(Ordering::Relaxed)
+}
+
+/// True once after each SIGHUP.
+pub fn reload_requested() -> bool {
+    RELOAD.swap(false, Ordering::Relaxed)
 }

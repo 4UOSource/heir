@@ -17,7 +17,7 @@ pub struct Config {
     pub checks: Vec<Check>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Instance {
     pub name: String,
@@ -41,7 +41,7 @@ pub struct Instance {
     pub checks: Vec<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Check {
     pub name: String,
@@ -235,6 +235,77 @@ impl Config {
     }
 }
 
+impl Instance {
+    /// What other nodes know a virtual router by. While it stays the same, an
+    /// instance can be changed in place, without letting go of its addresses.
+    pub fn key(&self) -> (&str, u8, u8) {
+        (&self.interface, self.vrid, self.version)
+    }
+}
+
+/// Describes the changes between two configurations, one line each.
+pub fn diff(old: &Config, new: &Config) -> Vec<String> {
+    let mut out = vec![];
+    let title = |i: &Instance| format!("instance {} (vrid {} on {})", i.name, i.vrid, i.interface);
+    for o in &old.instances {
+        let Some(n) = new.instances.iter().find(|n| n.key() == o.key()) else {
+            out.push(format!("{}: removed, gives up its addresses", title(o)));
+            continue;
+        };
+        for change in changes(o, n) {
+            out.push(format!("{}: {change}", title(o)));
+        }
+    }
+    for n in new
+        .instances
+        .iter()
+        .filter(|n| !old.instances.iter().any(|o| o.key() == n.key()))
+    {
+        out.push(format!("{}: new", title(n)));
+    }
+    for o in &old.checks {
+        match new.checks.iter().find(|n| n.name == o.name) {
+            None => out.push(format!("check {}: removed", o.name)),
+            Some(n) if n != o => out.push(format!("check {}: changed", o.name)),
+            Some(_) => {}
+        }
+    }
+    for n in new
+        .checks
+        .iter()
+        .filter(|n| !old.checks.iter().any(|o| o.name == n.name))
+    {
+        out.push(format!("check {}: new", n.name));
+    }
+    out
+}
+
+pub fn changes(o: &Instance, n: &Instance) -> Vec<String> {
+    let mut out = vec![];
+    let mut field = |name: &str, a: String, b: String| {
+        if a != b {
+            out.push(format!("{name} {a} -> {b}"));
+        }
+    };
+    field("name", o.name.clone(), n.name.clone());
+    field("priority", o.priority.to_string(), n.priority.to_string());
+    field("advert_ms", o.advert_ms.to_string(), n.advert_ms.to_string());
+    field("preempt", o.preempt.to_string(), n.preempt.to_string());
+    if o.password != n.password {
+        out.push("password changed".into()); // never show it
+    }
+    let mut list = |name: &str, a: Vec<String>, b: Vec<String>| {
+        out.extend(b.iter().filter(|x| !a.contains(x)).map(|x| format!("{name} + {x}")));
+        out.extend(a.iter().filter(|x| !b.contains(x)).map(|x| format!("{name} - {x}")));
+    };
+    let text = |v: &[Cidr]| v.iter().map(|a| a.to_string()).collect();
+    list("addresses", text(&o.addresses), text(&n.addresses));
+    let text = |v: &[Ipv4Addr]| v.iter().map(|a| a.to_string()).collect();
+    list("peers", text(&o.peers), text(&n.peers));
+    list("checks", o.checks.clone(), n.checks.clone());
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -277,5 +348,35 @@ mod tests {
         assert_eq!(split_url("http://a/b?c"), Some(("a:80".into(), "a", "/b?c")));
         assert_eq!(split_url("http://a:81"), Some(("a:81".into(), "a:81", "/")));
         assert_eq!(split_url("http://a/\r\nX: y"), None);
+    }
+
+    #[test]
+    fn differences() {
+        let old = parse(BASE).unwrap();
+        assert!(diff(&old, &parse(BASE).unwrap()).is_empty());
+        let new = BASE.replace("10.0.0.9/24", "10.0.0.8/24");
+        let new = parse(&format!(
+            "{new}priority=90\nchecks=['a']\n[[check]]\nname='a'\ntcp='x:1'\n"
+        ))
+        .unwrap();
+        assert_eq!(
+            diff(&old, &new),
+            [
+                "instance web (vrid 5 on eth0): priority 100 -> 90",
+                "instance web (vrid 5 on eth0): addresses + 10.0.0.8/24",
+                "instance web (vrid 5 on eth0): addresses - 10.0.0.9/24",
+                "instance web (vrid 5 on eth0): checks + a",
+                "check a: new",
+            ]
+        );
+        let other = parse(&BASE.replace("vrid=5", "vrid=6")).unwrap();
+        assert_eq!(diff(&old, &other).len(), 2);
+    }
+
+    #[test]
+    fn a_password_is_never_shown() {
+        let with = |p: &str| parse(&format!("{BASE}version=2\npassword='{p}'")).unwrap();
+        let text = diff(&with("hush1"), &with("hush2")).join("\n");
+        assert!(text.contains("password changed") && !text.contains("hush"), "{text}");
     }
 }
