@@ -1,5 +1,7 @@
 # heir
 
+[![CI](https://github.com/4UOSource/heir/actions/workflows/ci.yml/badge.svg)](https://github.com/4UOSource/heir/actions/workflows/ci.yml)
+
 heir keeps a virtual IP on a healthy Linux node. When the node that holds the
 address fails, another one inherits it. It speaks VRRP, so it can work next to
 keepalived while you replace it node by node.
@@ -112,7 +114,8 @@ through cloud APIs.
 
 `cargo test` covers the protocol and the state machine. `tests/net.py` builds
 small networks out of namespaces and checks real failovers, including both
-directions against keepalived. Run it as root in a disposable container:
+directions against keepalived. Both run on every push. To run the network tests
+yourself, be root in a disposable container:
 
 ```
 python3 tests/net.py target/debug/heir

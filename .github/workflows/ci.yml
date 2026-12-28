@@ -1,0 +1,43 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+# The Rust version is pinned, so that a new lint cannot break an old commit.
+jobs:
+  code:
+    name: Lint and unit tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    container: rust:1.100-slim-trixie
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup component add clippy rustfmt
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+      - run: cargo build --locked --release
+
+  network:
+    name: Failover tests, also against keepalived
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    container:
+      image: rust:1.100-slim-trixie
+      options: --privileged # for network namespaces
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: |
+          apt-get update
+          apt-get install -y --no-install-recommends keepalived iproute2 iputils-ping curl python3
+      - run: cargo build --locked
+      - run: python3 tests/net.py target/debug/heir
