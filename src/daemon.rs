@@ -133,6 +133,7 @@ struct Runner {
     /// Don't try to become master before this time.
     hold: Option<(u64, String)>,
     arp_at: Vec<u64>,
+    reannounced: Option<u64>,
     marker: PathBuf,
     notes: Notes,
     log: Log,
@@ -167,6 +168,7 @@ impl Runner {
             owned: false,
             hold: None,
             arp_at: vec![],
+            reannounced: None,
             notes,
             log,
             mismatch: None,
@@ -379,6 +381,15 @@ impl Runner {
                     }
                 }
                 Action::Release => self.release(),
+                Action::Reannounce => {
+                    // The other node may repeat its own announcement until it has
+                    // heard us. At most once per second, or a flood of adverts
+                    // would become a flood of announcements.
+                    if self.reannounced.is_none_or(|t| now >= t + 1000) {
+                        self.reannounced = Some(now);
+                        self.arp_at = vec![now, now + 100, now + 1000];
+                    }
+                }
             }
         }
     }

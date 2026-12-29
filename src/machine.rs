@@ -30,6 +30,9 @@ pub enum Action {
     Claim,
     /// Take the addresses off the interface.
     Release,
+    /// Another node had the addresses as well and has told everybody so.
+    /// Tell them again that they are here.
+    Reannounce,
     Advertise(u8),
     Changed {
         from: State,
@@ -159,7 +162,7 @@ impl Machine {
         }
         if ad.priority == 0 {
             self.deadline = Some(now + self.interval);
-            return vec![Action::Advertise(self.priority)];
+            return vec![Action::Advertise(self.priority), Action::Reannounce];
         }
         let conflict = Action::Conflict {
             peer,
@@ -173,11 +176,15 @@ impl Machine {
             };
             self.master_interval = u64::from(ad.interval_ms);
             self.deadline = Some(now + self.master_down());
-            vec![conflict, self.go(State::Backup, reason), Action::Release]
+            // The winner may not have heard us yet, and clients still send to us.
+            // One last advert makes it announce the addresses again. Unlike a
+            // resignation, it cannot wake up a third node.
+            let farewell = Action::Advertise(self.priority);
+            vec![conflict, self.go(State::Backup, reason), Action::Release, farewell]
         } else {
             // Answer at once, so that the other node steps down without delay.
             self.deadline = Some(now + self.interval);
-            vec![conflict, Action::Advertise(self.priority)]
+            vec![conflict, Action::Advertise(self.priority), Action::Reannounce]
         }
     }
 
@@ -321,5 +328,29 @@ mod tests {
         assert_eq!(m.on_time(5000), [Action::Advertise(100)]);
         assert_eq!(m.deadline, Some(15_000));
         assert_eq!(m.state, State::Master);
+    }
+
+    #[test]
+    fn a_master_that_stays_master_announces_its_addresses_again() {
+        for other in [0, 50] {
+            let mut m = master(100);
+            let out = m.on_advert(5000, A, B, &ad(other));
+            assert_eq!(out.last(), Some(&Action::Reannounce));
+            assert_eq!(m.state, State::Master);
+        }
+    }
+
+    #[test]
+    fn the_loser_releases_first_and_then_tells_the_winner() {
+        let mut m = master(100);
+        let out = m.on_advert(5000, A, B, &ad(200));
+        assert_eq!(out[2..], [Action::Release, Action::Advertise(100)]);
+        // the winner takes it for what it is, and a third node does not care
+        let out = master(200).on_advert(5000, B, A, &ad(100));
+        assert!(out.contains(&Action::Reannounce));
+        let mut third = backup(50, true);
+        third.on_advert(5000, A, B, &ad(200));
+        assert!(third.on_advert(5000, B, A, &ad(100)).is_empty());
+        assert_eq!(third.state, State::Backup);
     }
 }

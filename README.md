@@ -27,7 +27,9 @@ anything important.
 ## Start
 
 **The [user guide](docs/guide.md) leads through the setup of two nodes, with
-screens.** It also covers firewalls, monitoring and troubleshooting.
+screens.** It also covers firewalls, monitoring and troubleshooting. The
+[field test](docs/field-test.md) helps to try heir on two servers of your own
+before you trust it.
 
 There are packages for CentOS Stream, RHEL, AlmaLinux and Rocky Linux 9 and 10,
 and for Debian and Ubuntu, on the

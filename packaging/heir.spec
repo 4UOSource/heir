@@ -2,7 +2,7 @@
 %global debug_package %{nil}
 
 Name:           heir
-Version:        0.3.0
+Version:        0.3.1
 Release:        1%{?dist}
 Summary:        Keeps a virtual IP on a healthy node, and can explain why it is there
 
@@ -67,6 +67,9 @@ cargo test --locked --offline
 %config(noreplace) %attr(600,root,root) %{_sysconfdir}/heir/heir.toml
 
 %changelog
+* Tue Dec 29 2026 4UOSource <339555751+4UOSource@users.noreply.github.com> - 0.3.1-1
+- Bring clients back to the right node after two nodes were master at once
+
 * Tue Dec 29 2026 4UOSource <339555751+4UOSource@users.noreply.github.com> - 0.3.0-1
 - IPv6 addresses, over VRRP version 3
 

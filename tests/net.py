@@ -138,6 +138,13 @@ vrrp_instance web {{
         return subprocess.run(["ip", "netns", "exec", f"{self.id}c", "ping", "-c1", "-W1", "-q", target],
                               capture_output=True).returncode == 0
 
+    def mac(self, n):
+        return json.loads(sh(f"ip -n {self.id}{n} -j link show eth0"))[0]["address"]
+
+    def neighbor(self):
+        """Where the client believes the address to be."""
+        return sh(f"ip -n {self.id}c neigh show {self.vip} dev eth0")
+
     def stop(self, n, sig=signal.SIGTERM):
         p = self.procs.pop(n)
         p.send_signal(sig)
@@ -210,6 +217,39 @@ def test_penalty(net):
     until("a serves again", lambda: net.owner() == "a")
 
 
+def test_late_goodbye(net):
+    """Two masters, and the wrong one is stopped: clients must return to a."""
+    pair(net)
+    time.sleep(5.2)
+    assert net.ping()
+    for x in "ab":
+        sh(f"ip -n {net.id}sw link set p{x} type bridge_slave isolated on")
+    until("the client has been sent to b", lambda: net.mac("b") in net.neighbor())
+    net.procs["b"].send_signal(signal.SIGSTOP)
+    for x in "ab":
+        sh(f"ip -n {net.id}sw link set p{x} type bridge_slave isolated off")
+    net.procs["b"].send_signal(signal.SIGTERM)
+    net.procs["b"].send_signal(signal.SIGCONT)
+    until("only a has it", lambda: net.owner() == "a")
+    until("the client knows a", lambda: net.mac("a") in net.neighbor(), 0.5)
+
+
+def test_ka_winner(net):
+    """heir yields to a keepalived that never noticed: clients must return to it."""
+    net.keepalived("b", 200, 3)
+    until("b is master", lambda: net.owner() == "b", 15)
+    net.heir("a", 100, advert=1000)
+    time.sleep(6)
+    assert net.ping()
+    for x in "ab":
+        sh(f"ip -n {net.id}sw link set p{x} type bridge_slave isolated on")
+    until("the client has been sent to a", lambda: net.mac("a") in net.neighbor())
+    for x in "ab":
+        sh(f"ip -n {net.id}sw link set p{x} type bridge_slave isolated off")
+    until("only b has it", lambda: net.owner() == "b", 3)
+    until("the client knows b", lambda: net.mac("b") in net.neighbor(), 1)
+
+
 def test_nopreempt(net):
     pair(net, extra="preempt = false")
     net.stop("a")
@@ -230,12 +270,18 @@ def test_repair(net):
 def test_partition(net):
     """Cut off from each other both serve; afterwards one yields and says why."""
     pair(net)
+    time.sleep(5.2)  # until a has made its last announcement of the takeover
+    assert net.ping()
     sh(f"ip -n {net.id}sw link set pb type bridge_slave isolated on")
     sh(f"ip -n {net.id}sw link set pa type bridge_slave isolated on")
     until("both are masters", lambda: net.owner() == "ab")
+    until("the client has been sent to b", lambda: net.mac("b") in net.neighbor(), 3)
     sh(f"ip -n {net.id}sw link set pa type bridge_slave isolated off")
     sh(f"ip -n {net.id}sw link set pb type bridge_slave isolated off")
     until("one is left", lambda: net.owner() == "a", 3)
+    # b has told everybody that the address is there; a has to correct that
+    until("the client knows a", lambda: net.mac("a") in net.neighbor(), 0.5)
+    assert net.ping()
     assert net.report("b")["conflicts"] > 0
     assert "10.0.0.1 has priority 150, ours is 100" in net.cli("b", "explain")
 
@@ -381,8 +427,7 @@ def test_one_arp_socket(net):
 
 def test_neighbors_ipv6(net):
     """Clients learn the new place at once, and a router stays a router."""
-    mac = lambda n: json.loads(sh(f"ip -n {net.id}{n} -j link show eth0"))[0]["address"]
-    entry = lambda: sh(f"ip -n {net.id}c neigh show {net.vip} dev eth0")
+    mac, entry = net.mac, net.neighbor
     for n in "ab":
         sh(f"ip netns exec {net.id}{n} sh -c 'echo 1 > /proc/sys/net/ipv6/conf/all/forwarding'")
     pair(net)
