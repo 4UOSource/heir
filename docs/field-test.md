@@ -71,10 +71,10 @@ On **both nodes**, install the package:
 
 ```
 # CentOS Stream, RHEL, AlmaLinux, Rocky Linux; write el10 instead of el9 for version 10
-sudo dnf install https://github.com/4UOSource/heir/releases/download/v0.3.1/heir-0.3.1-1.el9.x86_64.rpm
+sudo dnf install https://github.com/partilian/heir/releases/download/v0.3.1/heir-0.3.1-1.el9.x86_64.rpm
 
 # Debian, Ubuntu
-curl -LO https://github.com/4UOSource/heir/releases/download/v0.3.1/heir_0.3.1-1_amd64.deb
+curl -LO https://github.com/partilian/heir/releases/download/v0.3.1/heir_0.3.1-1_amd64.deb
 sudo apt install ./heir_0.3.1-1_amd64.deb
 ```
 

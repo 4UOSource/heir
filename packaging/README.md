@@ -27,7 +27,7 @@ repository, free of charge. This is the quickest way to `dnf install heir`.
    `centos-stream-10-x86_64`, the `epel` ones and the current Fedora releases.
    Add the `aarch64` ones for ARM.
 3. *Packages*, *New package*, source type **SCM**: clone URL
-   `https://github.com/4UOSource/heir.git`, spec file `packaging/heir.spec`,
+   `https://github.com/partilian/heir.git`, spec file `packaging/heir.spec`,
    build method **make srpm**. Turn on the webhook rebuild if every push should
    be built.
 4. *Rebuild*. When it is green, users run:

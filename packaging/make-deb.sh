@@ -17,8 +17,8 @@ install -d "$pkg/usr/lib/systemd/system" "$pkg/usr/share/doc/heir" "$pkg/DEBIAN"
 sed 's|/usr/local/bin|/usr/bin|' "$root/heir.service" > "$pkg/usr/lib/systemd/system/heir.service"
 install -m 644 "$root/README.md" "$root/heir.example.toml" "$pkg/usr/share/doc/heir/"
 cat > "$pkg/usr/share/doc/heir/copyright" <<EOF
-heir, https://github.com/4UOSource/heir
-Copyright (C) 2026 4UOSource
+heir, https://github.com/partilian/heir
+Copyright (C) 2026 partilian
 License: GPL-2.0-or-later, see /usr/share/common-licenses/GPL-2
 EOF
 chmod 644 "$pkg/usr/lib/systemd/system/heir.service" "$pkg/usr/share/doc/heir/copyright"
@@ -27,10 +27,10 @@ cat > "$pkg/DEBIAN/control" <<EOF
 Package: heir
 Version: $version-1
 Architecture: $arch
-Maintainer: 4UOSource <339555751+4UOSource@users.noreply.github.com>
+Maintainer: partilian <339555751+partilian@users.noreply.github.com>
 Section: net
 Priority: optional
-Homepage: https://github.com/4UOSource/heir
+Homepage: https://github.com/partilian/heir
 Description: Keeps a virtual IP on a healthy node, and can explain why
  heir keeps a virtual IP address on a healthy Linux node. When the node that
  holds the address fails, another one takes it over. It speaks VRRP versions 2

@@ -1,6 +1,6 @@
 # heir
 
-[![CI](https://github.com/4UOSource/heir/actions/workflows/ci.yml/badge.svg)](https://github.com/4UOSource/heir/actions/workflows/ci.yml)
+[![CI](https://github.com/partilian/heir/actions/workflows/ci.yml/badge.svg)](https://github.com/partilian/heir/actions/workflows/ci.yml)
 
 heir keeps a virtual IP on a healthy Linux node. When the node that holds the
 address fails, another one inherits it. It speaks VRRP for IPv4 and
@@ -33,11 +33,11 @@ before you trust it.
 
 There are packages for CentOS Stream, RHEL, AlmaLinux and Rocky Linux 9 and 10,
 and for Debian and Ubuntu, on the
-[release page](https://github.com/4UOSource/heir/releases/latest). On anything
+[release page](https://github.com/partilian/heir/releases/latest). On anything
 else with x86-64, use the static binary:
 
 ```
-curl -LO https://github.com/4UOSource/heir/releases/latest/download/heir-x86_64-linux.tar.gz
+curl -LO https://github.com/partilian/heir/releases/latest/download/heir-x86_64-linux.tar.gz
 tar xzf heir-x86_64-linux.tar.gz && cd heir
 ```
 
@@ -145,6 +145,6 @@ python3 tests/net.py target/debug/heir
 
 ## License
 
-Copyright (C) 2026 4UOSource. heir is free software under the
+Copyright (C) 2026 partilian. heir is free software under the
 [GNU General Public License](LICENSE), version 2 or, at your option, any later
 version. It comes without any warranty.

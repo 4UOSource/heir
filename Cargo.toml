@@ -4,7 +4,7 @@ version = "0.3.1"
 edition = "2024"
 description = "Keeps a virtual IP on a healthy node, and can explain why it is there"
 license = "GPL-2.0-or-later"
-repository = "https://github.com/4UOSource/heir"
+repository = "https://github.com/partilian/heir"
 
 [dependencies]
 libc = "0.2"
