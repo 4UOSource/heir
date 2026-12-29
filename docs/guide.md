@@ -73,7 +73,7 @@ sudo apt install ./heir_0.3.1-1_amd64.deb
 ```
 
 **Anything else on x86-64:** use the static binary as the
-[README](../README.md#start) describes.
+[README](https://github.com/partilian/heir#start) describes.
 
 ![Installing the package on node1](images/install.svg)
 

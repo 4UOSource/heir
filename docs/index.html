@@ -1,0 +1,807 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>heir: a virtual IP that explains itself</title>
+<meta name="description" content="heir keeps a virtual IP on a healthy Linux node over VRRP, and can always say why it is there. Works next to keepalived.">
+<meta name="theme-color" content="#050505">
+<meta property="og:title" content="heir">
+<meta property="og:description" content="The node is dead, long live the address.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://partilian.github.io/heir/">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 9 9'%3E%3Crect width='9' height='9' fill='%23000'/%3E%3Cpath stroke='%23ff8b3d' stroke-width='.85' stroke-linecap='round' stroke-dasharray='0 1' d='M1.5 2.5v5M4.5 1.5v6M7.5 2.5v5M2.5 4.5v3M3.5 3.5v4M5.5 3.5v4M6.5 4.5v3'/%3E%3C/svg%3E">
+<style>
+:root {
+  --night: #020202; --sand: #d8d0c7; --dust: #a49c93; --line: #35322f; --stone: #1f1e1d; --pebble: #2b2a28;
+  --ember: #ff8b3d; --panel: #0d0c0b; --bone: #f0ebe4;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "DejaVu Sans Mono", monospace;
+  --edge: clamp(18px, 5.6vw, 82px);
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; background: var(--night); }
+body { margin: 0; color: var(--sand); font: 400 18px/1.55 "Helvetica Neue", Helvetica, Arial, sans-serif; -webkit-font-smoothing: antialiased; overflow-x: clip; }
+/* film grain over everything */
+body::before {
+  content: ""; position: fixed; inset: 0; z-index: 5; pointer-events: none; opacity: .085; will-change: transform;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='240' height='240'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .85 0 0 0 0 .8 0 0 0 0 .75 0 0 0 2.4 -1.15'/%3E%3C/filter%3E%3Crect width='240' height='240' filter='url(%23n)'/%3E%3C/svg%3E");
+}
+.wrap { max-width: 1180px; margin: 0 auto; padding: 0 var(--edge); }
+a { color: inherit; text-decoration-color: var(--ember); text-decoration-thickness: 1px; text-underline-offset: 5px; }
+a:hover { color: var(--ember); }
+button { font: inherit; color: inherit; cursor: pointer; }
+code { font-family: var(--mono); font-size: .9em; }
+:focus-visible { outline: 2px solid var(--ember); outline-offset: 4px; border-radius: 4px; }
+p { margin: 0 0 1em; }
+h2 { font-weight: 400; font-size: clamp(44px, 8.2vw, 112px); line-height: .98; letter-spacing: -.05em; margin: 0; text-wrap: balance; }
+section, section.wrap { padding-top: clamp(110px, 15vw, 210px); }
+.beside { margin: 26px 0 0 min(42%, 420px); max-width: 25em; font-size: clamp(18px, 1.6vw, 21px); line-height: 1.45; }
+.round { display: grid; place-items: center; width: clamp(118px, 12.5vw, 172px); aspect-ratio: 1; border-radius: 50%; border: 0; background: var(--pebble); color: var(--bone); font-size: 17px; line-height: 1.25; text-align: center; text-decoration: none; transition: background .25s, color .25s, transform .25s; padding: 12px; }
+.round:hover { background: var(--ember); color: #1a0d04; transform: scale(1.05); }
+.round.hot { background: var(--ember); color: #1a0d04; }
+.round.hot:hover { background: var(--bone); }
+
+/* fixed corners */
+.logo { position: absolute; z-index: 7; left: var(--edge); top: 36px; }
+.logo svg { display: block; height: 36px; width: auto; }
+.open { position: fixed; z-index: 7; right: var(--edge); top: 32px; display: flex; align-items: center; gap: 10px; min-height: 46px; padding: 0 24px; border: 0; border-radius: 30px; background: var(--pebble); color: var(--bone); font-size: 16px; }
+.open:hover { background: var(--ember); color: #1a0d04; }
+.open::before { content: ""; width: 14px; height: 9px; border: solid currentColor; border-width: 1.5px 0; }
+dialog { position: fixed; inset: 0 0 0 auto; width: min(480px, 100vw); height: 100dvh; max-height: none; max-width: none; margin: 0; border: 0; padding: 108px var(--edge) 40px; background: var(--stone); color: var(--sand); overflow-y: auto; }
+dialog::backdrop { background: rgb(0 0 0 / .6); }
+dialog[open] { animation: slide .35s cubic-bezier(.2, .8, .2, 1); }
+@keyframes slide { from { transform: translateX(60px); opacity: 0; } }
+dialog a { display: block; font-size: clamp(34px, 5vw, 46px); letter-spacing: -.035em; line-height: 1.32; text-decoration: none; }
+dialog .away { margin-top: 34px; padding-top: 24px; border-top: 1px solid var(--line); }
+dialog .away a { font-size: 20px; letter-spacing: 0; line-height: 1.9; }
+dialog button { position: absolute; right: var(--edge); top: 32px; min-height: 46px; padding: 0 24px; border: 0; border-radius: 30px; background: var(--pebble); color: var(--bone); font-size: 16px; }
+
+/* the first screen */
+.hero { position: relative; height: 100svh; min-height: 620px; max-height: 1180px; overflow: hidden; }
+.hero canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.ip { position: absolute; left: 0; top: 0; z-index: 1; font: 650 clamp(15px, 1.7vw, 22px)/1 var(--mono); color: var(--ember); white-space: nowrap; will-change: transform; }
+.holder { position: absolute; z-index: 3; left: 0; top: 37%; display: flex; align-items: center; gap: 22px; padding: 14px 14px 14px var(--edge); background: var(--pebble); border-radius: 0 60px 60px 0; color: var(--bone); font-size: 17px; line-height: 1.25; }
+.holder b { font: 650 17px/1.25 var(--mono); }
+.holder span { display: grid; place-items: center; width: 62px; height: 62px; border-radius: 50%; background: var(--ember); }
+.holder svg { width: 32px; }
+.pitch { position: absolute; z-index: 3; right: var(--edge); top: 25%; width: min(290px, 25vw); font-size: clamp(18px, 1.65vw, 23px); line-height: 1.32; color: var(--bone); }
+.pitch svg { display: block; width: 24px; margin-bottom: 22px; }
+.pitch p { margin-bottom: 26px; }
+.tape { overflow: hidden; white-space: nowrap; user-select: none; }
+.tape > div { display: inline-flex; will-change: transform; }
+.hero .tape { position: absolute; z-index: 2; left: 0; right: 0; bottom: clamp(26px, 6vh, 70px); }
+h1 { margin: 0; font: inherit; letter-spacing: inherit; }
+.hero .tape { font-size: clamp(88px, 15.5vw, 252px); line-height: 1.12; letter-spacing: -.055em; color: var(--sand); }
+.tape span { padding-right: .22em; }
+
+/* the list that opens */
+.list { margin-top: clamp(50px, 7vw, 96px); border-bottom: 1px solid var(--line); }
+.list details { border-top: 1px solid var(--line); }
+.list summary { display: flex; align-items: center; justify-content: space-between; gap: 24px; padding: clamp(18px, 2.6vw, 36px) 0; cursor: pointer; list-style: none; font-size: clamp(30px, 5.3vw, 72px); line-height: 1.06; letter-spacing: -.045em; transition: color .2s; }
+.list summary::-webkit-details-marker { display: none; }
+.list summary:hover { color: var(--bone); }
+.plus { position: relative; flex: none; width: clamp(42px, 4.2vw, 58px); aspect-ratio: 1; border-radius: 50%; background: var(--ember); }
+.plus::before, .plus::after { content: ""; position: absolute; left: 50%; top: 50%; width: 34%; height: 2px; margin: -1px 0 0 -17%; background: #1a0d04; transition: transform .25s; }
+.plus::after { transform: rotate(90deg); }
+details[open] .plus::after { transform: rotate(0); }
+.list details > div { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); gap: 30px; align-items: start; padding: 4px 90px 46px 0; font-size: clamp(18px, 1.7vw, 22px); line-height: 1.5; }
+.list details p { margin: 0; }
+.list details svg { height: clamp(70px, 8vw, 116px); width: auto; }
+
+/* words that light up */
+.manifest { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 40px 70px; align-items: end; }
+.manifest p { margin: 0; font-size: clamp(29px, 4.5vw, 62px); line-height: 1.12; letter-spacing: -.04em; }
+.manifest i { font-style: normal; transition: opacity .3s; }
+
+/* the demo */
+.stage { position: relative; height: clamp(300px, 34vw, 440px); margin-top: 44px; overflow: hidden; }
+.stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.nodes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0 clamp(8px, 3vw, 40px); text-align: center; }
+.nodes b { display: block; font: 650 clamp(15px, 1.7vw, 19px)/1.3 var(--mono); color: var(--bone); }
+.nodes .state { display: block; font: 15px/1.5 var(--mono); color: var(--dust); margin-bottom: 14px; }
+.nodes .master .state { color: var(--ember); }
+.acts { display: flex; justify-content: center; flex-wrap: wrap; gap: 8px; }
+.act { min-height: 46px; padding: 6px 20px; font-size: 16px; line-height: 1.2; background: none; border: 1px solid #4a4642; border-radius: 30px; transition: background .2s, color .2s; }
+.act:hover:not(:disabled) { background: var(--ember); border-color: var(--ember); color: #1a0d04; }
+.act[aria-pressed=true] { background: var(--pebble); }
+.act:disabled { opacity: .35; cursor: default; }
+.why { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.12fr); gap: 34px 70px; align-items: start; padding-top: clamp(50px, 6vw, 84px); }
+.now { font-size: clamp(27px, 3.4vw, 44px); line-height: 1.12; letter-spacing: -.035em; margin: 0; min-height: 5.6em; }
+.now em { font-style: normal; color: var(--ember); }
+.term { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; font: 13.7px/1.65 var(--mono); overflow: hidden; color: var(--bone); }
+.term .tabs { display: flex; border-bottom: 1px solid var(--line); }
+.term .tabs button { background: none; border: 0; border-bottom: 2px solid transparent; margin-bottom: -1px; padding: 12px 17px; font-size: 13.7px; color: var(--dust); }
+.term .tabs button[aria-selected=true] { color: var(--bone); border-bottom-color: var(--ember); }
+.term pre { margin: 0; padding: 17px 19px; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
+#out { height: 372px; overflow: auto; }
+.term .cmd { color: #fff; font-weight: 600; } .term .hot { color: var(--ember); } .term .dim { color: #948c84; }
+
+/* how long the address is gone: a column of dots is a tenth of a second */
+.times { margin-top: clamp(50px, 7vw, 96px); --u: clamp(7px, 1.02vw, 13px); }
+.times > div { display: grid; grid-template-columns: minmax(0, 1fr) calc(var(--u) * 37) 3.1em; gap: 0 36px; align-items: center; padding: clamp(15px, 2vw, 27px) 0; border-top: 1px solid var(--line); font-size: clamp(27px, 3.7vw, 50px); line-height: 1.1; letter-spacing: -.04em; transition: color .2s; }
+.times > div:last-child { border-bottom: 1px solid var(--line); }
+.times > div:hover { color: var(--bone); }
+.times output { text-align: right; font-variant-numeric: tabular-nums; }
+.bar { position: relative; height: calc(var(--u) * 3); }
+.bar::before, .bar i { content: ""; position: absolute; inset: 0; background: radial-gradient(circle at center, var(--c) 33%, transparent 38%) 0 0 / var(--u) var(--u); }
+.bar::before { --c: #1f1c1a; }
+.bar i { --c: var(--ember); right: auto; width: calc(var(--n) * var(--u)); }
+.run i { animation: grow calc(var(--n) * .1s) steps(var(--n)) both; }
+@keyframes grow { from { width: 0; } }
+.note { max-width: 42em; color: var(--dust); font-size: 17px; margin: 30px 0 0; }
+
+/* screens that move with the page */
+.film { overflow: hidden; background: transparent; }
+.film > div { display: flex; gap: 34px; width: max-content; margin-bottom: 34px; will-change: transform; }
+.card { width: clamp(320px, 41vw, 620px); aspect-ratio: 1.42; display: grid; place-items: center; background: var(--back); overflow: hidden; }
+.card img { display: block; width: 87%; height: auto; border-radius: 10px; box-shadow: 0 18px 40px rgb(0 0 0 / .3); }
+
+.words blockquote { margin: 0; font-size: clamp(34px, 5.8vw, 82px); line-height: 1.05; letter-spacing: -.048em; }
+.words blockquote::before { content: "What your nodes will tell you"; display: inline-block; width: 50%; min-width: 9em; vertical-align: .55em; font-size: 18px; letter-spacing: 0; line-height: 1.3; color: var(--dust); }
+.words figcaption { margin-top: 34px; display: flex; align-items: center; gap: 18px; }
+.words figure { margin: 0; }
+.words figcaption svg { width: 62px; height: 62px; padding: 15px; border-radius: 50%; background: var(--ember); }
+.words figcaption small { display: block; font-size: 16px; color: var(--dust); }
+
+.install { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr); gap: 50px 80px; }
+.install > div { position: sticky; top: 110px; align-self: start; }
+.install h2, .plain h2 { font-size: clamp(42px, 6vw, 84px); }
+.install > div p { margin: 28px 0 0; }
+.steps { counter-reset: s; list-style: none; margin: 0; padding: 0; }
+.steps > li { counter-increment: s; margin-bottom: 52px; }
+.steps h3 { margin: 0 0 4px; font-size: 30px; font-weight: 400; letter-spacing: -.03em; color: var(--bone); }
+.steps h3::before { content: counter(s) ". "; color: var(--ember); }
+.steps p { color: var(--dust); margin: 0 0 16px; }
+.code { position: relative; }
+.code pre { padding-right: 92px; }
+.copy { position: absolute; right: 9px; top: 8px; min-height: 32px; padding: 3px 14px; font-size: 13px; line-height: 1; background: var(--pebble); border: 0; border-radius: 20px; color: var(--bone); }
+.copy:hover { background: var(--ember); color: #1a0d04; }
+
+.compare { width: 100%; border-collapse: collapse; table-layout: fixed; margin-top: 56px; font: clamp(12.5px, 1.4vw, 17px)/1.5 var(--mono); }
+.compare th { text-align: left; font-weight: 400; padding: 0 16px 16px 0; color: var(--dust); }
+.compare td { padding: 11px 16px 11px 0; border-top: 1px solid var(--line); white-space: pre-wrap; overflow-wrap: anywhere; vertical-align: top; color: var(--dust); }
+.compare td + td { color: var(--bone); } .compare th + th { color: var(--ember); }
+.compare tbody tr:hover td + td { color: var(--ember); }
+.plain { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 40px 80px; }
+.plain p { font-size: clamp(18px, 1.6vw, 21px); }
+.plain ul { padding: 0; margin: 10px 0 0; list-style: none; font-size: clamp(19px, 1.9vw, 25px); letter-spacing: -.015em; }
+.plain li { padding: 13px 0; border-top: 1px solid var(--line); }
+
+/* the end */
+footer { position: relative; margin-top: clamp(120px, 16vw, 230px); background: var(--stone); overflow: hidden; border-radius: 50% 50% 0 0 / 70px 70px 0 0; }
+footer .wrap { padding-top: clamp(100px, 12vw, 170px); }
+footer .line { position: relative; border-bottom: 1px solid #45413d; margin: clamp(40px, 6vw, 80px) 0 clamp(50px, 5vw, 70px); }
+footer .line .round { position: absolute; right: 9%; top: 0; transform: translateY(-50%); }
+footer .line .round:hover { transform: translateY(-50%) scale(1.05); }
+.pills { display: flex; flex-wrap: wrap; gap: 12px; }
+.pills a { display: grid; place-items: center; min-height: 58px; padding: 0 34px; border: 1px solid #4a4642; border-radius: 40px; text-decoration: none; }
+.pills a:hover { background: var(--ember); border-color: var(--ember); color: #1a0d04; }
+.last { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px 30px; color: var(--dust); font-size: 17px; padding: clamp(50px, 6vw, 84px) 0 40px; }
+#end { display: block; width: 100%; height: auto; }
+
+@media (max-width: 900px) {
+  .why, .install, .plain { grid-template-columns: minmax(0, 1fr); }
+  .install > div { position: static; }
+  .now { min-height: 4.5em; }
+  .manifest { grid-template-columns: minmax(0, 1fr); }
+  .manifest .round { justify-self: end; }
+  .list details > div { grid-template-columns: minmax(0, 1fr); padding-right: 0; }
+  .times > div { grid-template-columns: minmax(0, 1fr) auto; }
+  .times .bar { grid-column: 1 / -1; grid-row: 2; margin-top: 14px; }
+  .times { --u: calc((100vw - 2 * var(--edge)) / 37.2); }
+}
+@media (max-width: 680px) {
+  body { font-size: 17px; }
+  .logo { top: 28px; } .open, dialog button { top: 22px; }
+  .hero { max-height: 860px; }
+  .holder { top: auto; bottom: 37%; padding: 9px 9px 9px var(--edge); gap: 14px; font-size: 15px; }
+  .holder b { font-size: 15px; } .holder span { width: 46px; height: 46px; } .holder svg { width: 24px; }
+  .pitch { top: auto; bottom: 26%; right: var(--edge); left: var(--edge); width: auto; display: none; }
+  .hero .round { position: absolute; }
+  .beside { margin-left: 22%; }
+  .acts { flex-direction: column; align-items: stretch; } .act { font-size: 14px; padding: 6px 4px; }
+  .term { font-size: 12.5px; }
+  .words blockquote::before { width: 100%; margin-bottom: 14px; }
+  .pills a { flex: 1 1 40%; padding: 0 14px; }
+  footer .line .round { right: 0; }
+  .film > div { gap: 18px; margin-bottom: 18px; }
+}
+.say { display: none; }
+@media (max-width: 680px) { .say { display: block; padding-top: 44px; font-size: 24px; line-height: 1.28; letter-spacing: -.02em; color: var(--bone); } .say .round { margin: 28px 0 0 auto; } }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } .run i, dialog[open] { animation: none; } }
+</style>
+</head>
+<body>
+<a class="logo" href="#top" aria-label="heir, top of the page"><svg id="logo" viewBox="0 0 92 40" aria-hidden="true"></svg></a>
+<button class="open" type="button" id="open" aria-haspopup="dialog">Menu</button>
+<dialog id="menu" aria-label="Menu">
+  <button type="button" id="close">Close</button>
+  <nav>
+    <a href="#demo">Make it fail</a>
+    <a href="#times">Timing</a>
+    <a href="#install">Install</a>
+    <a href="guide.html">User guide</a>
+    <div class="away">
+      <a href="field-test.html">Test it on your servers</a>
+      <a href="https://github.com/partilian/heir">Source code</a>
+      <a href="https://github.com/partilian/heir/releases">Releases</a>
+    </div>
+  </nav>
+</dialog>
+
+<main id="top">
+  <div class="hero">
+    <canvas id="sky" aria-hidden="true"></canvas>
+    <span class="ip" id="ip" aria-hidden="true">10.0.0.100</span>
+    <div class="holder" aria-hidden="true"><div>The address is<br><b class="who"></b></div><span><svg data-icon="crown" viewBox="0 0 44 28" aria-hidden="true"></svg></span></div>
+    <div class="pitch">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M4 4l15 15M19 6v13H6"/></svg>
+      <p>heir keeps a virtual IP on a healthy Linux node, and can always say why it is there.</p>
+      <button class="round plug" type="button">Pull the plug</button>
+    </div>
+    <h1 class="tape" aria-label="The node is dead, long live the address"><div data-tape="-1" aria-hidden="true"></div></h1>
+  </div>
+  <div class="wrap say"><p>heir keeps a virtual IP on a healthy Linux node, and can always say why it is there.</p><button class="round plug" type="button">Pull the plug</button></div>
+
+  <section class="wrap">
+    <h2>Careful with your address</h2>
+    <p class="beside">One small program on every node. They watch each other, and exactly one of them answers for the address that your clients use.</p>
+    <div class="list">
+      <details name="what" open><summary>Notices a broken service<span class="plus"></span></summary><div><svg data-icon="check" viewBox="0 0 44 40" aria-hidden="true"></svg><p>heir checks a URL, a port or any command of yours. A node that is up but does not work gives up the address, and one that does work takes it.</p></div></details>
+      <details name="what"><summary>Speaks VRRP<span class="plus"></span></summary><div><svg data-icon="vrrp" viewBox="0 0 44 40" aria-hidden="true"></svg><p>Versions 2 and 3, IPv4 and IPv6, multicast or direct. It understands keepalived, so you can replace one node at a time while the address stays in service.</p></div></details>
+      <details name="what"><summary>Changes without a restart<span class="plus"></span></summary><div><svg data-icon="reload" viewBox="0 0 44 40" aria-hidden="true"></svg><p><code>heir reload</code> applies a new configuration while the address stays where it is. New checks are tried first; if one would fail, nothing changes.</p></div></details>
+      <details name="what"><summary>Tidies up<span class="plus"></span></summary><div><svg data-icon="tidy" viewBox="0 0 44 40" aria-hidden="true"></svg><p>It cleans up after a crash, puts back an address that something removed, and never touches one that it did not add.</p></div></details>
+      <details name="what"><summary>Shows what it does<span class="plus"></span></summary><div><svg data-icon="bars" viewBox="0 0 44 40" aria-hidden="true"></svg><p>Prometheus metrics are built in, <code>heir status --json</code> is there for your scripts, and <code>heir explain</code> is there for you.</p></div></details>
+      <details name="what"><summary>Stays small<span class="plus"></span></summary><div><svg data-icon="crate" viewBox="0 0 44 40" aria-hidden="true"></svg><p>One program written in Rust, about 1.4 MB, with no dependencies. It needs a few megabytes of memory.</p></div></details>
+    </div>
+  </section>
+
+  <section class="wrap manifest">
+    <p id="manifest">A shared address likes to move at three in the morning. By nine, nobody knows why. heir writes down every decision with its reason, in plain words, so the first question of the day already has an answer.</p>
+    <a class="round" href="guide.html">Read the guide</a>
+  </section>
+
+  <section class="wrap" id="demo">
+    <h2>Make it fail</h2>
+    <p class="beside">Three nodes, one address. Pull a plug or stop a service, and ask any node what happened. This runs in your browser with the rules, the timing and the wording of heir.</p>
+    <div class="stage"><canvas id="sky2" aria-hidden="true"></canvas><span class="ip" id="ip2" aria-hidden="true">10.0.0.100</span></div>
+    <div class="nodes" id="nodes"></div>
+    <div class="why">
+      <p class="now" id="gone" role="status"></p>
+      <div class="term"><div class="tabs" role="tablist" aria-label="Node to ask" id="tabs"></div><pre id="out" tabindex="0"></pre></div>
+    </div>
+  </section>
+
+  <section class="wrap">
+    <h2>Gone for how long?</h2>
+    <p class="beside">Measured from a client with the default settings. The bars run in real time: a column of dots is a tenth of a second.</p>
+    <div class="times" id="times" title="Click to run again">
+      <div><span>Configuration reload</span><div class="bar" style="--n:0"></div><output data-n="0">0.0 s</output></div>
+      <div><span>Node restarted</span><div class="bar" style="--n:8"><i></i></div><output data-n="8">0.8 s</output></div>
+      <div><span>heir stopped</span><div class="bar" style="--n:9"><i></i></div><output data-n="9">0.9 s</output></div>
+      <div><span>Service failed</span><div class="bar" style="--n:9"><i></i></div><output data-n="9">0.9 s</output></div>
+      <div><span>heir crashed</span><div class="bar" style="--n:25"><i></i></div><output data-n="25">2.5 s</output></div>
+      <div><span>Power lost</span><div class="bar" style="--n:33"><i></i></div><output data-n="33">3.3 s</output></div>
+      <div><span>Network lost</span><div class="bar" style="--n:37"><i></i></div><output data-n="37">3.7 s</output></div>
+    </div>
+    <p class="note">Two CentOS Stream 9 nodes in containers. A failed service is noticed after three failed checks, about three seconds, before the address moves. <a href="field-test.html">Repeat it on your own servers</a>.</p>
+  </section>
+
+  <section class="film" aria-label="Screens">
+    <div data-film="-1">
+      <div class="card" style="--back:#d8d0c7"><img src="images/failover.svg" alt="Terminal: nginx stops on one node and the other one takes the address" loading="lazy"></div>
+      <div class="card" style="--back:#e8dccb"><img src="images/status.svg" alt="Terminal: the state of two nodes" loading="lazy"></div>
+      <div class="card" style="--back:#b9b2aa"><img src="images/recovery.svg" alt="Terminal: a node takes the address back and says why" loading="lazy"></div>
+      <div class="card" style="--back:#c4b8ab"><img src="images/install.svg" alt="Terminal: installing the package" loading="lazy"></div>
+      <div class="card" style="--back:#e3b48d"><img src="images/metrics.svg" alt="Terminal: Prometheus metrics" loading="lazy"></div>
+    </div>
+    <div data-film="1">
+      <div class="card" style="--back:#e3b48d"><img src="images/reload.svg" alt="Terminal: changing the configuration without a restart" loading="lazy"></div>
+      <div class="card" style="--back:#d8d0c7"><img src="images/firewall.svg" alt="Terminal: a firewall makes both nodes master" loading="lazy"></div>
+      <div class="card" style="--back:#e8dccb"><img src="images/check-config.svg" alt="Terminal: a typo is found in the configuration" loading="lazy"></div>
+      <div class="card" style="--back:#b9b2aa"><img src="images/reload-refused.svg" alt="Terminal: a reload is refused because a check would fail" loading="lazy"></div>
+    </div>
+  </section>
+
+  <section class="wrap words">
+    <figure>
+      <blockquote>10.0.0.1 (priority 150) has been silent for 3.61 s</blockquote>
+      <figcaption><svg data-icon="crown" viewBox="0 0 44 28" aria-hidden="true"></svg><div>node-b<small>on why it has the address now</small></div></figcaption>
+    </figure>
+  </section>
+
+  <section class="wrap install" id="install">
+    <div>
+      <h2>Two nodes, four steps</h2>
+      <p>The <a href="guide.html">user guide</a> explains every one of them, with screens.</p>
+      <p class="note">AlmaLinux, Rocky Linux and RHEL use the EL packages. For anything else there is a static binary on the <a href="https://github.com/partilian/heir/releases/latest">release page</a>. The packages are not signed; their checksums are listed there.</p>
+    </div>
+    <ol class="steps">
+      <li>
+        <h3>Install</h3><p>On both nodes. The commands are for x86-64.</p>
+        <div class="term code">
+          <div class="tabs" role="tablist" aria-label="Distribution" id="distros">
+            <button role="tab" aria-selected="true" data-cmd="sudo dnf install https://github.com/partilian/heir/releases/download/v0.3.1/heir-0.3.1-1.el9.x86_64.rpm">EL 9</button>
+            <button role="tab" aria-selected="false" data-cmd="sudo dnf install https://github.com/partilian/heir/releases/download/v0.3.1/heir-0.3.1-1.el10.x86_64.rpm">EL 10</button>
+            <button role="tab" aria-selected="false" data-cmd="curl -LO https://github.com/partilian/heir/releases/download/v0.3.1/heir_0.3.1-1_amd64.deb&#10;sudo apt install ./heir_0.3.1-1_amd64.deb">Debian, Ubuntu</button>
+          </div>
+          <pre id="cmd">sudo dnf install https://github.com/partilian/heir/releases/download/v0.3.1/heir-0.3.1-1.el9.x86_64.rpm</pre>
+        </div>
+      </li>
+      <li>
+        <h3>Open the firewall</h3><p>VRRP is a protocol of its own. If it is blocked, both nodes take the address.</p>
+        <div class="term code"><pre>sudo firewall-cmd --permanent \
+  --add-rich-rule='rule protocol value="vrrp" accept'
+sudo firewall-cmd --reload</pre></div>
+      </li>
+      <li>
+        <h3>Configure</h3><p>In <code>/etc/heir/heir.toml</code>. The second node gets a lower priority, the rest is the same.</p>
+        <div class="term code"><pre>[[instance]]
+name = "web"
+interface = "eth0"
+vrid = 51
+priority = 150
+addresses = ["10.0.0.100/24"]
+checks = ["nginx"]
+
+[[check]]
+name = "nginx"
+http = "http://127.0.0.1/"</pre></div>
+      </li>
+      <li>
+        <h3>Start and ask</h3><p>The first node says <code>MASTER</code>, the other one <code>BACKUP</code>.</p>
+        <div class="term code"><pre>sudo heir check-config
+sudo systemctl enable --now heir
+sudo heir explain</pre></div>
+      </li>
+    </ol>
+  </section>
+
+  <section class="wrap">
+    <h2>Coming from keepalived</h2>
+    <p class="beside">You know most of it already. Replace the backup node first; both programs keep working together while you do.</p>
+    <table class="compare">
+        <thead><tr><th scope="col">keepalived.conf</th><th scope="col">heir.toml</th></tr></thead>
+        <tbody>
+          <tr><td>interface eth0</td><td>interface = "eth0"</td></tr>
+          <tr><td>virtual_router_id 51</td><td>vrid = 51</td></tr>
+          <tr><td>priority 150</td><td>priority = 150</td></tr>
+          <tr><td>advert_int 1</td><td>advert_ms = 1000</td></tr>
+          <tr><td>nopreempt</td><td>preempt = false</td></tr>
+          <tr><td>virtual_ipaddress {
+  10.0.0.100/24
+}</td><td>addresses = ["10.0.0.100/24"]</td></tr>
+          <tr><td>track_script {
+  nginx
+}</td><td>checks = ["nginx"]</td></tr>
+          <tr><td>vrrp_script nginx {
+  script "curl -f http://127.0.0.1/"
+}</td><td>[[check]]
+name = "nginx"
+http = "http://127.0.0.1/"</td></tr>
+        </tbody>
+      </table>
+  </section>
+
+  <section class="wrap plain">
+    <div>
+      <h2>Before you rely on it</h2>
+      <p style="margin-top:30px">heir is young. It passes 61 network scenarios on every change, 15 of them against a real keepalived, but it has not run on production servers yet.</p>
+      <p>Found something? <a href="https://github.com/partilian/heir/issues">Open an issue</a> with the output of <code>heir explain</code>.</p>
+    </div>
+    <div>
+      <p>Not there yet:</p>
+      <ul><li>Load balancing (LVS)</li><li>Checks over HTTPS</li><li>Scripts that run when the state changes</li><li>Moving addresses through the API of a cloud</li><li>Packages for ARM</li></ul>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <h2>Give your address an heir</h2>
+    <div class="line"><a class="round hot" href="#install">Install it</a></div>
+    <div class="pills">
+      <a href="https://github.com/partilian/heir">GitHub</a>
+      <a href="guide.html">User guide</a>
+      <a href="field-test.html">Field test</a>
+    </div>
+    <div class="last"><span>Free software, GPL 2 or later</span><span>Version 0.3.1</span></div>
+  </div>
+  <svg id="end" aria-hidden="true"></svg>
+</footer>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const still = matchMedia("(prefers-reduced-motion: reduce)");
+
+/* ---- pictures made of dots ---- */
+const WORD = [
+  "##...............##.......",
+  "##...............##.......",
+  "##........................",
+  "#####...#####...##.##.###.",
+  "######.##...##..##.######.",
+  "##..##.#######..##.##...#.",
+  "##..##.##.......##.##.....",
+  "##..##.##...##..##.##.....",
+  "##..##..#####...##.##.....",
+];
+const circle = (x, y, r, a = 1, hot) => `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${r}"${a < 1 ? ` opacity="${a.toFixed(2)}"` : ""}${hot ? ' fill="#ff8b3d"' : ""}/>`;
+{
+  let dots = "";
+  WORD.forEach((r, y) => [...r].forEach((c, x) => { if (c === "#") dots += circle(x * 3.4 + 2, y * 3.4 + 4, 1.35); }));
+  [[0, 2], [5, 3], [9, 1], [16, 2], [19, 3]].forEach(([x, n]) => { for (let i = 1; i <= n; i++) dots += circle(x * 3.4 + 2, (8 + i) * 3.4 + 4, 1.1, .65 - i * .15); });
+  $("logo").innerHTML = `<g fill="#f5f2ec">${dots}</g>`;
+}
+const ICONS = {
+  check: ["..##...##..", ".####.####.", "#####.#####", "####o.#####", "###.o#o.###", "oooo.#.oooo", "..####.##..", "...#####...", "....###....", ".....#....."],
+  vrrp: ["####...####", "####.o.####", "####ooo####", "####.o.####", "..o.....o..", "..oo...oo..", "...o...o...", "...####....", "...####....", "...####...."],
+  crown: ["*....*....*", "**..***..**", "***.***.***", "***********", "***********", "...........", "***********"],
+  reload: ["...#####..o", "..#.....#oo", ".#......ooo", "#..........", "#.........#", "#.........#", "..........#", "ooo......#.", "oo#.....#..", "o..#####..."],
+  tidy: ["..........o", ".........oo", "........oo.", "#######oo..", "#o....oo...", "#oo..oo.#..", "#.oooo..#..", "#..oo...#..", "#.......#..", "#########.."],
+  bars: ["........oo.", "........oo.", "........oo.", "....##..oo.", "....##..oo.", "....##..oo.", "##..##..oo.", "##..##..oo.", "##..##..oo.", "##..##..oo."],
+  crate: ["...........", ".#########.", "#....o....#", "#....o....#", "###########", "#.........#", "#.........#", "#.........#", "#.........#", ".#########."],
+};
+for (const svg of document.querySelectorAll("[data-icon]")) {
+  svg.innerHTML = `<g fill="${svg.dataset.icon === "crown" ? "#1a0d04" : "#f5f2ec"}">${ICONS[svg.dataset.icon].map((r, y) => [...r].map((c, x) => c === "." ? "" : circle(x * 4 + 2, y * 4 + 2, 1.55, 1, c === "o")).join("")).join("")}</g>`;
+}
+{
+  // the word once more, large, and running out of the page
+  const K = 3, W = 26 * K + 14, H = 9 * K + 13;
+  let dots = "";
+  for (let x = 0; x < 26 * K; x++) {
+    let last = -1;
+    for (let y = 0; y < 9 * K; y++) if (WORD[y / K | 0][x / K | 0] === "#") { dots += circle((x + 7.5) * 10, (y + .5) * 10, 3.7); last = y; }
+    const n = last < 0 ? 0 : (Math.sin(x * 12.9898) * 43758.5453 % 1 + 1) % 1 * 13 | 0;
+    for (let i = 1; i <= n; i++) dots += circle((x + 7.5) * 10, (last + i + .5) * 10, 3.3, .8 * (1 - i / (n + 1)));
+  }
+  $("end").setAttribute("viewBox", `0 0 ${W * 10} ${H * 10}`);
+  $("end").innerHTML = `<g fill="#f5f2ec">${dots}</g>`;
+}
+
+/* ---- a small model of VRRP version 3, with the rules and words of heir ---- */
+const INTERVAL = 1000;
+const secs = ms => `${Math.floor(ms / 1000)}.${String(Math.floor(ms % 1000 / 10)).padStart(2, "0")} s`;
+let past = 0; // the first entries of the history are older than this visit
+const utc = () => new Date(Date.now() - past).toISOString().slice(0, 19).replace("T", " ");
+let now = 0;
+
+class Node {
+  constructor(name, ip, priority) {
+    Object.assign(this, { name, ip, priority, power: true, nginx: true, state: "fault", check: null, fails: 0, passes: 0, history: [], heard: null, deadline: null, nextAdvert: 0, nextCheck: 0, bootAt: null });
+  }
+  log(text) { this.history.push([utc(), text]); if (this.history.length > 9) this.history.shift(); }
+  go(to, reason) { this.log(`${this.state} -> ${to}: ${reason}`); this.state = to; this.reason = reason; this.since = utc(); changed = true; }
+  get skew() { return (256 - this.priority) * INTERVAL / 256; }
+  backup() { this.go("backup", "healthy, listening for a master"); this.heard = null; this.deadline = now + 3 * INTERVAL + this.skew; }
+  advertise(priority) {
+    this.nextAdvert = now + INTERVAL;
+    for (const n of nodes) if (n !== this && n.power && n.bootAt === null) n.hear(this, priority);
+  }
+  hear(from, priority) {
+    if (this.state === "fault") return;
+    this.heard = { from, priority, at: now };
+    if (this.state === "backup") {
+      if (priority === 0) this.deadline = now + this.skew;
+      else if (priority >= this.priority) this.deadline = now + 3 * INTERVAL + this.skew;
+    } else if (priority > this.priority) {
+      this.go("backup", `${from.ip} has priority ${priority}, ours is ${this.priority}`);
+      this.deadline = now + 3 * INTERVAL + this.skew;
+    }
+  }
+  tick() {
+    if (this.bootAt !== null) {
+      if (now < this.bootAt) return;
+      this.bootAt = null; this.state = "fault"; this.history = []; this.check = null; this.nextCheck = now + 60;
+      this.reason = "check nginx has no result yet"; this.since = utc(); this.log("fault: " + this.reason); changed = true;
+    }
+    if (!this.power) return;
+    if (now >= this.nextCheck) {
+      this.nextCheck = now + INTERVAL;
+      if (this.nginx) { this.passes++; this.fails = 0; } else { this.fails++; this.passes = 0; }
+      const was = this.check;
+      if (was === null) this.check = this.nginx;
+      else if (was && this.fails >= 3) this.check = false;
+      else if (!was && this.passes >= 2) this.check = true;
+      if (was !== this.check) {
+        this.log(`check nginx ${this.check ? "passes: ok" : "failed: Connection refused (os error 111)"}`); changed = true;
+        if (!this.check && this.state !== "fault") {
+          const master = this.state === "master";
+          this.go("fault", "check nginx failed"); this.deadline = null;
+          if (master) this.advertise(0);
+        } else if (this.check && this.state === "fault") this.backup();
+      }
+    }
+    if (this.state === "backup" && now >= this.deadline) {
+      const h = this.heard;
+      const reason = !h ? "no other master was heard" : h.priority === 0 ? `${h.from.ip} stepped down`
+        : h.priority < this.priority && now - h.at < 2 * INTERVAL ? `our priority ${this.priority} is above ${h.priority} of ${h.from.ip}`
+        : `${h.from.ip} (priority ${h.priority}) has been silent for ${secs(now - h.at)}`;
+      this.go("master", reason); this.advertise(this.priority);
+    } else if (this.state === "master" && now >= this.nextAdvert) this.advertise(this.priority);
+  }
+}
+const nodes = [new Node("node-a", "10.0.0.1", 150), new Node("node-b", "10.0.0.2", 100), new Node("node-c", "10.0.0.3", 50)];
+let changed = true, shown = 0, lastOwner = 0, goneSince = null;
+const owner = () => nodes.findIndex(n => n.power && n.state === "master");
+
+// start in the middle of a quiet day: node-a has had the address for a while
+past = 191_000_000;
+nodes.forEach((n, i) => {
+  n.check = true; n.nextCheck = 300 * i;
+  n.log("fault: check nginx has no result yet"); n.log("check nginx passes: ok"); n.state = "fault"; n.backup();
+});
+past -= 3610; nodes[0].deadline = 0; nodes[0].tick(); past = 0;
+
+function press(i, what) {
+  const n = nodes[i];
+  if (what === "power") {
+    n.power = !n.power;
+    if (n.power) { n.bootAt = now + 1600; n.nginx = true; }
+    else {
+      n.state = "off"; n.bootAt = null; n.deadline = null;
+      // a dead node tells nothing: ask the next one that is alive
+      if (shown === i && nodes.some(x => x.power)) shown = nodes.findIndex(x => x.power);
+    }
+  } else n.nginx = !n.nginx;
+  changed = true;
+}
+
+/* ---- text around the picture ---- */
+nodes.forEach((n, i) => {
+  const d = document.createElement("div");
+  d.innerHTML = `<b>${n.name}</b><span class="state"></span><div class="acts"><button class="act" type="button">Pull the plug</button><button class="act" type="button">Stop nginx</button></div>`;
+  const [power, nginx] = d.querySelectorAll("button");
+  power.onclick = () => press(i, "power"); nginx.onclick = () => press(i, "nginx");
+  $("nodes").append(d); n.el = { d, state: d.querySelector(".state"), power, nginx };
+  const t = document.createElement("button");
+  t.type = "button"; t.textContent = n.name; t.setAttribute("role", "tab"); t.onclick = () => { shown = i; changed = true; };
+  $("tabs").append(t); n.el.tab = t;
+});
+const plugs = document.querySelectorAll(".plug");
+for (const b of plugs) b.onclick = () => {
+  const o = owner();
+  if (nodes.some(n => !n.power)) nodes.forEach((n, i) => { if (!n.power) press(i, "power"); });
+  else if (o >= 0) press(o, "power");
+};
+const esc = s => s.replace(/[&<>]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
+const paint = s => esc(s).replace(/\b(MASTER|FAULT|FAILED)\b/g, '<span class="hot">$1</span>');
+
+function explain(n) {
+  if (!n.power || n.bootAt !== null) return `<span class="cmd">$ ssh ${n.name} sudo heir explain</span>\nssh: connect to host ${n.name} port 22: No route to host`;
+  let o = `web is ${n.state.toUpperCase()} since ${n.since} UTC: ${n.reason}.\nThis node ${n.state === "master" ? "holds" : "does not hold"} 10.0.0.100/24 on eth0.\n`;
+  if (n.heard) o += `Last heard: ${n.heard.from.ip} with priority ${n.heard.priority}.\n`;
+  else if (n.state !== "fault") o += "No other node has been heard.\n";
+  if (n.check !== null) o += `Check nginx: ${n.check ? "ok (ok)" : "FAILED (Connection refused (os error 111))"}.\n`;
+  return `<span class="cmd">$ ssh ${n.name} sudo heir explain</span>\n${paint(o)}<span class="dim">History (UTC):\n${n.history.map(([t, x]) => `  ${t}  ${esc(x)}`).join("\n")}</span>`;
+}
+
+function render() {
+  nodes.forEach((n, i) => {
+    const off = !n.power, booting = n.bootAt !== null;
+    n.el.state.textContent = off ? "no power" : booting ? "starting" : n.state;
+    n.el.d.className = n.state === "master" && !off ? "master" : "";
+    n.el.power.textContent = off ? "Power on" : "Pull the plug"; n.el.power.setAttribute("aria-pressed", off);
+    n.el.nginx.textContent = n.nginx ? "Stop nginx" : "Start nginx"; n.el.nginx.setAttribute("aria-pressed", !n.nginx);
+    n.el.nginx.disabled = off || booting;
+    n.el.nginx.setAttribute("aria-label", `${n.el.nginx.textContent} on ${n.name}`);
+    n.el.power.setAttribute("aria-label", `${n.el.power.textContent}: ${n.name}`);
+    n.el.tab.setAttribute("aria-selected", i === shown);
+  });
+  const back = nodes.some(n => !n.power);
+  for (const b of plugs) b.textContent = back ? "Bring it back" : "Pull the plug";
+  const html = explain(nodes[shown]);
+  if ($("out").innerHTML !== html) { $("out").innerHTML = html; $("out").scrollTop = $("out").scrollHeight; }
+}
+
+/* ---- the stage: drawn twice, large behind the first screen and small in the demo ---- */
+const BIG = ["#.........#.........#", "##.......###.......##", "###.....#####.....###", "####...#######...####", "#####.#########.#####", "#####################", "#####################", "#####################", ".....................", "#####################"];
+const SMALL = ["#.....#.....#", "##...###...##", "###.#####.###", "#############", "#############", ".............", "#############"];
+const chance = s => () => (s = s * 16807 % 2147483647) / 2147483647;
+const ease = t => t < .5 ? 2 * t * t : 1 - (2 - 2 * t) ** 2 / 2;
+const HEATS = 12;
+
+class Stage {
+  constructor(canvas, label, dim, setup) {
+    Object.assign(this, { canvas, label, dim, setup, target: 0, lost: 0, seen: true });
+    this.g = canvas.getContext("2d");
+    this.look = nodes.map((_, i) => ({ fall: 0, light: i ? this.dim : 1, hollow: 0 }));
+    new IntersectionObserver(e => { this.seen = e.at(-1).isIntersecting; }).observe(canvas);
+    this.size();
+  }
+  size() {
+    const w = this.w = this.canvas.clientWidth, h = this.canvas.clientHeight, k = this.k = Math.min(devicePixelRatio || 1, 1.75), rnd = chance(7);
+    if (!w) return;
+    const { P, W, big, sky, floor, centers } = this.setup(w, h);
+    const shape = big ? BIG : SMALL;
+    Object.assign(this, { P, W, sky, C: Math.ceil(w / P), R: Math.ceil(h / P), CW: shape[0].length, CH: shape.length });
+    this.GROUND = this.R - floor; this.TOP = sky + this.CH + 2;
+    this.crown = []; shape.forEach((r, y) => [...r].forEach((c, x) => c === "#" && this.crown.push([x, y])));
+    this.X = centers.map(c => Math.round(c / P - W / 2));
+    this.strands = nodes.map(() => Array.from({ length: W }, () => ({ top: rnd() * 2.4, wave: rnd() * 6.28, wait: rnd() * .35, light: .76 + rnd() * .24 })));
+    this.roots = Array.from({ length: this.C }, () => rnd() * rnd() * 7 | 0);
+    this.at = this.crown.map(() => ({ x: this.X[this.target], from: this.X[this.target], t: 1, off: 0, wait: rnd() * .25, a: rnd() * 6.28, r: 4 + rnd() * 9 }));
+    this.rain = Array.from({ length: Math.round(this.C / 6) }, () => ({ x: rnd() * this.C | 0, y: rnd() * this.R * 1.4, v: 1.8 + rnd() * 3.4, n: 3 + rnd() * 9 | 0 }));
+    this.canvas.width = w * k; this.canvas.height = h * k; this.g.setTransform(k, 0, 0, k, 0, 0);
+    this.fade = null;
+    if (this.dim < .2) {
+      this.fade = this.g.createLinearGradient(0, h * .52, 0, h * .88);
+      this.fade.addColorStop(0, "rgba(0,0,0,1)"); this.fade.addColorStop(1, "rgba(0,0,0,.2)");
+    }
+    // one dot for each temperature from bone (0) to ember, to stamp instead of drawing
+    this.stamps = Array.from({ length: HEATS + 1 }, (_, i) => {
+      const s = document.createElement("canvas"), q = s.width = s.height = Math.ceil(P * k) + 2, c = s.getContext("2d"), t = i / HEATS;
+      c.fillStyle = `rgb(${240 + 15 * t},${235 - 96 * t},${228 - 167 * t})`; c.beginPath(); c.arc(q / 2, q / 2, P * k * .375, 0, 6.2832); c.fill(); return s;
+    });
+  }
+  dot(x, y, a, r = 1, heat = 0) {
+    if (a <= .02 || y > this.R || y < -1 || x < -1 || x > this.C) return;
+    const s = this.stamps[Math.round(heat * HEATS)], q = s.width / this.k * r, g = this.g;
+    g.globalAlpha = a > 1 ? 1 : a;
+    g.drawImage(s, (x + .5) * this.P - q / 2, (y + .5) * this.P - q / 2, q, q);
+  }
+  draw(dt, time) {
+    if (!this.w || !this.seen) return;
+    const { g, P, C, R, W, CW, CH, X, GROUND, TOP, sky, at, look } = this, jump = still.matches, o = owner();
+    g.clearRect(0, 0, this.w, R * P + P);
+    let cx = 0, calm = 0;
+    for (const d of at) { cx += d.x; calm += 1 - d.off; }
+    cx = cx / at.length + W / 2; calm /= at.length;
+    const cy = sky + CH / 2, flicker = jump ? 1 : .94 + .06 * Math.sin(time / 170) * Math.sin(time / 410), reach = CW * 1.05;
+    for (const d of this.rain) {
+      if (!jump) d.y += d.v * dt;
+      if (d.y - d.n > GROUND) { d.y = -Math.random() * 14; d.x = Math.random() * C | 0; }
+      for (let i = 0; i < d.n; i++) if (d.y - i < GROUND - 1) this.dot(d.x, Math.floor(d.y) - i, .2 * (1 - i / d.n), .75);
+    }
+    for (let y = 0; y < Math.min(R, cy + reach); y++) for (let x = Math.max(0, cx - reach | 0); x < cx + reach; x++) {
+      const far = Math.hypot(x + .5 - cx, (y - cy) * 1.2) / reach;
+      if (far < 1) this.dot(x, y, .36 * (1 - far) ** 1.7 * calm * flicker, .68, 1);
+    }
+    for (let x = 0; x < C; x++) {
+      const near = Math.max(0, 1 - Math.abs(x - cx) / (W * 1.5)) * calm, n = this.roots[x];
+      this.dot(x, GROUND, .42 + .5 * near, .9, near * .9);
+      for (let i = 1; i <= n; i++) this.dot(x, GROUND + i, (.2 + .3 * near) * (1 - i / (n + 1)), .78, near);
+    }
+    nodes.forEach((n, i) => {
+      const l = look[i], down = !n.power || n.bootAt !== null;
+      const to = (v, goal, speed) => jump ? goal : v + (goal - v) * Math.min(1, dt * speed);
+      l.fall = jump ? +down * 1.6 : Math.max(0, Math.min(1.6, l.fall + (down ? dt * 1.3 : -dt * 1.9)));
+      l.light = to(l.light, n.state === "master" ? 1 : this.dim, 5);
+      l.hollow = to(l.hollow, !down && n.state === "fault" ? 1 : 0, 6);
+      this.strands[i].forEach((s, c) => {
+        const t = Math.max(0, Math.min(1, (l.fall - s.wait) * 1.5)), sway = jump ? 0 : Math.sin(time / 900 + s.wave) * .3;
+        for (let r = 0; r < GROUND - TOP; r++) {
+          const y0 = TOP + s.top + r + sway; if (y0 > GROUND - .6) break;
+          const y = y0 + (GROUND - 1 - y0 - (c * 5 + r) % 3 * .8) * t * t;
+          let a = l.light * s.light;
+          if (r % 3 && l.hollow) a *= 1 - .85 * l.hollow;
+          if (t === 1) a = r < 3 ? .2 : 0; else if (t) a = Math.max(a * (1 - t), .1);
+          const lit = Math.max(0, 1 - Math.hypot(X[i] + c + .5 - cx, (y - cy) * .74) / (W * 1.05)) * calm;
+          this.dot(X[i] + c, y, a + lit * .25 * +(t < 1), 1, Math.min(1, lit * 1.5));
+        }
+      });
+    });
+    // the crown: its dots fly to the heir one by one, or drift while there is none
+    if (o >= 0 && (o !== this.target || this.lost > 0)) { at.forEach(d => { d.from = d.x; d.t = 0; }); this.target = o; }
+    this.lost = o < 0 ? Math.min(1, this.lost + dt * 2.2) : 0;
+    this.crown.forEach(([kx, ky], k) => {
+      const d = at[k];
+      if (o >= 0) d.t = jump ? 1 : Math.min(1, d.t + dt / .75);
+      const p = ease(Math.max(0, Math.min(1, d.t * 1.25 - d.wait))), done = d.t === 1;
+      if (o >= 0) d.x = done ? X[o] : d.from + (X[o] - d.from) * p;
+      d.off = o < 0 ? Math.min(1, d.off + dt * 2.2) : done ? 0 : d.off * (1 - Math.min(1, dt * 6));
+      const w = jump ? 0 : time / 1300 + d.a, arc = done || o < 0 ? 0 : Math.sin(p * Math.PI) * 2.6;
+      this.dot(d.x + (W - CW) / 2 + kx + Math.cos(w) * d.r * d.off, sky + ky - arc + Math.sin(w) * d.r * .45 * d.off, 1 - .5 * d.off, 1.06, 1);
+    });
+    if (this.fade) {
+      g.globalAlpha = 1; g.globalCompositeOperation = "destination-in"; g.fillStyle = this.fade;
+      g.fillRect(0, 0, this.w, R * P + P); g.globalCompositeOperation = "source-over";
+    }
+    const half = this.label.offsetWidth / 2, mid = Math.max(half + 6, Math.min(this.w - half - 6, cx * P));
+    this.label.style.transform = `translate(${mid - half}px, ${(sky - .8) * P - this.label.offsetHeight}px)`;
+    this.label.style.opacity = o < 0 ? 0 : Math.min(1, calm * 1.2);
+  }
+}
+const stages = [
+  new Stage($("sky"), $("ip"), .15, (w, h) => {
+    const wide = w > 680, P = wide ? Math.max(9, Math.min(13, h / 76)) : w / 46;
+    return { P, W: wide ? 25 : 15, big: wide, sky: wide ? 8 : 13, floor: 3, centers: wide ? [.5, .2, .8].map(x => x * w) : [.5, .13, .87].map(x => x * w) };
+  }),
+  new Stage($("sky2"), $("ip2"), .25, (w) => {
+    const wide = w > 700, left = $("sky2").getBoundingClientRect().left;
+    return { P: wide ? w / 104 : w / 45, W: wide ? 21 : 13, big: wide, sky: 4, floor: 7,
+      centers: nodes.map(n => { const b = n.el.d.getBoundingClientRect(); return b.left + b.width / 2 - left; }) };
+  }),
+];
+
+const whos = document.querySelectorAll(".who");
+function frame(time) {
+  const past = Math.min(5000, time - (frame.last || time)), dt = Math.min(100, past); frame.last = time;
+  for (let left = past; left > 0; left -= 50) { now += Math.min(50, left); nodes.forEach(n => n.tick()); }
+  const o = owner();
+  const say = html => { if ($("gone").innerHTML !== html) $("gone").innerHTML = html; };
+  if (o < 0) {
+    goneSince ??= now;
+    say(nodes.every(n => !n.power || !n.nginx)
+      ? "No healthy node is left, so nobody may have the address. <em>Bring one back.</em>"
+      : "Nobody has the address right now. <em>The other nodes are waiting for a sign.</em>");
+  } else if (o !== lastOwner || goneSince !== null || !$("gone").textContent) {
+    const ms = goneSince === null ? 0 : now - goneSince, moved = o !== lastOwner || ms;
+    say(`${nodes[o].name} has the address, because ${esc(nodes[o].reason)}. ${moved ? `<em>It was gone for ${(ms / 1000).toFixed(1)} s.</em>` : ""}`);
+    goneSince = null; lastOwner = o; if (moved) { shown = o; changed = true; }
+  }
+  if (changed) { changed = false; render(); }
+  const where = o < 0 ? "nowhere" : `on ${nodes[o].name}`;
+  for (const w of whos) if (w.textContent !== where) w.textContent = where;
+  // thirty pictures a second are plenty for the dots; the moving line gets them all
+  if (time - (frame.drawn || 0) > 28) { const step = Math.min(100, time - (frame.drawn || time)) / 1000; frame.drawn = time; for (const s of stages) s.draw(step, time); }
+  move(dt / 1000);
+  requestAnimationFrame(frame);
+}
+/* ---- things that move with the page ---- */
+const tapes = [...document.querySelectorAll("[data-tape]")], films = [...document.querySelectorAll("[data-film]")];
+for (const t of tapes) t.innerHTML = `<span>The node is dead, long live the address \u2014</span>`.repeat(3);
+let slid = 0, lastY = scrollY, push = 0;
+function move(dt) {
+  const y = scrollY; push += (y - lastY) * .55; lastY = y;
+  if (still.matches) return;
+  const give = push * Math.min(1, dt * 7); push -= give;
+  slid += dt * 95 + Math.abs(give);
+  if (y < innerHeight * 1.3) for (const t of tapes) { const one = t.firstChild.offsetWidth; t.style.transform = `translateX(${-(slid % one)}px)`; }
+  for (const f of films) {
+    const b = f.parentNode.getBoundingClientRect(); if (b.bottom < -200 || b.top > innerHeight + 200) continue;
+    const p = (innerHeight - b.top) / (innerHeight + b.height), over = Math.max(0, f.scrollWidth - innerWidth);
+    f.style.transform = `translateX(${-over * (f.dataset.film < 0 ? .1 + p * .8 : .9 - p * .8)}px)`;
+  }
+  const m = $("manifest"), mb = m.getBoundingClientRect();
+  if (mb.top < innerHeight && mb.bottom > 0) {
+    const p = (innerHeight * .86 - mb.top) / (mb.height + innerHeight * .28) * m.children.length;
+    [...m.children].forEach((w, i) => { w.style.opacity = i < p ? 1 : .2; });
+  }
+}
+$("manifest").innerHTML = $("manifest").textContent.split(" ").map(w => `<i>${w}</i>`).join(" ");
+
+const menu = $("menu");
+$("open").onclick = () => menu.showModal(); $("close").onclick = () => menu.close();
+menu.onclick = e => { if (e.target === menu || e.target.closest("a")) menu.close(); };
+
+let lastWidth = innerWidth; // phones change the height while scrolling: keep the picture then
+addEventListener("resize", () => { if (innerWidth !== lastWidth || innerWidth > 900) { lastWidth = innerWidth; stages.forEach(s => s.size()); } });
+render(); requestAnimationFrame(frame);
+
+/* ---- the bars take as long as the thing that they show ---- */
+function race() {
+  const box = $("times"), begin = performance.now(), all = [...box.querySelectorAll("output")];
+  if (still.matches) return;
+  box.classList.remove("run"); void box.offsetWidth; box.classList.add("run");
+  const run = race.run = {};
+  (function step() {
+    if (race.run !== run) return;
+    const t = (performance.now() - begin) / 1000; let open = false;
+    for (const x of all) { const end = x.dataset.n / 10; x.textContent = `${Math.min(t, end).toFixed(1)} s`; open ||= t < end; }
+    if (open) requestAnimationFrame(step);
+  })();
+}
+new IntersectionObserver((seen, me) => { if (seen[0].isIntersecting) { me.disconnect(); race(); } }, { threshold: .45 }).observe($("times"));
+$("times").onclick = race;
+
+/* ---- install ---- */
+for (const b of $("distros").children) b.onclick = () => {
+  for (const x of $("distros").children) x.setAttribute("aria-selected", x === b);
+  $("cmd").textContent = b.dataset.cmd;
+};
+for (const box of document.querySelectorAll(".code")) {
+  const b = document.createElement("button");
+  b.type = "button"; b.className = "copy"; b.textContent = "Copy";
+  b.onclick = async () => {
+    try { await navigator.clipboard.writeText(box.querySelector("pre").textContent); b.textContent = "Copied"; }
+    catch { getSelection().selectAllChildren(box.querySelector("pre")); b.textContent = "Selected"; }
+    setTimeout(() => b.textContent = "Copy", 1600);
+  };
+  box.append(b);
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,13 @@
+# GitHub Pages builds the site from this folder: index.html is the landing page,
+# every .md file becomes a page of the documentation.
+title: heir
+description: A virtual IP that explains itself
+url: https://partilian.github.io
+baseurl: /heir
+defaults:
+  - scope: { path: "" }
+    values: { layout: default }
+# The order of the pages in the menu
+menu:
+  - { file: guide, name: User guide }
+  - { file: field-test, name: Field test }
