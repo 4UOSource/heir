@@ -96,7 +96,7 @@ vrrp_instance web {{
 }}""")
         os.chmod(path, 0o644)
         self.spawn(n, ["keepalived", "-n", "-l", "-P", "-f", path, "-p", f"{self.dir}/{n}.pid",
-                       "-r", f"{self.dir}/{n}.vpid"])
+                       "-r", f"{self.dir}/{n}.vpid", "-b", f"{self.dir}/{n}.bpid", "-c", f"{self.dir}/{n}.cpid"])
 
     def cli(self, n, *args):
         return subprocess.run([HEIR, *args, "--socket", f"{self.dir}/{n}/heir.sock"],
