@@ -6,6 +6,9 @@ heir keeps a virtual IP on a healthy Linux node. When the node that holds the
 address fails, another one inherits it. It speaks VRRP for IPv4 and
 IPv6, so it can work next to keepalived while you replace it node by node.
 
+**[partilian.github.io/heir](https://partilian.github.io/heir/)** has a demo that
+you can break, and the documentation.
+
 It can always say why the address is where it is:
 
 ```
@@ -26,9 +29,9 @@ anything important.
 
 ## Start
 
-**The [user guide](docs/guide.md) leads through the setup of two nodes, with
+**The [user guide](https://partilian.github.io/heir/guide.html) leads through the setup of two nodes, with
 screens.** It also covers firewalls, monitoring and troubleshooting. The
-[field test](docs/field-test.md) helps to try heir on two servers of your own
+[field test](https://partilian.github.io/heir/field-test.html) helps to try heir on two servers of your own
 before you trust it.
 
 There are packages for CentOS Stream, RHEL, AlmaLinux and Rocky Linux 9 and 10,
