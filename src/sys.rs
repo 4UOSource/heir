@@ -8,6 +8,7 @@ use std::io::{self, Error};
 use std::mem::{size_of, zeroed};
 use std::net::Ipv4Addr;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
 fn cvt(r: isize) -> io::Result<usize> {
@@ -134,7 +135,16 @@ impl VrrpSocket {
 
 /// Tells the network that `ip` now lives at `mac`.
 pub fn gratuitous_arp(index: u32, mac: [u8; 6], ip: Ipv4Addr) -> io::Result<()> {
-    let fd = socket(libc::AF_PACKET, libc::SOCK_DGRAM, 0)?;
+    // Opened once and never closed: closing a packet socket makes the kernel
+    // wait for all CPUs, on a busy machine for hundreds of milliseconds.
+    static ARP: OnceLock<OwnedFd> = OnceLock::new();
+    let fd = match ARP.get() {
+        Some(fd) => fd,
+        None => {
+            let new = socket(libc::AF_PACKET, libc::SOCK_DGRAM, 0)?;
+            ARP.get_or_init(|| new)
+        }
+    };
     // SAFETY: all-zero is a valid sockaddr_ll.
     let mut sa: libc::sockaddr_ll = unsafe { zeroed() };
     sa.sll_family = libc::AF_PACKET as u16;

@@ -341,6 +341,34 @@ def test_reload_replace(net):
     assert not net.has("a")
 
 
+def test_slow_disk(net):
+    """A write that hangs forever stops neither the takeover nor the answers."""
+    pair(net)
+    os.mkfifo(f"{net.dir}/b/eth0-51.addresses")  # writing blocks until somebody reads
+    net.stop("a")
+    took = until("b took over", lambda: net.state("b") == "master" and net.has("b"), 3)
+    assert took < 1, took
+    net.config("b", 100, addresses=(VIP + "/24", "10.0.0.101/24"))
+    start = time.monotonic()
+    assert net.reload("b")[0] == 0
+    assert time.monotonic() - start < 1
+    until("the client reaches b", net.ping, 3)
+    net.stop("b")
+    assert net.addresses("b") == {"10.0.0.2"}, net.addresses("b")
+
+
+def test_one_arp_socket(net):
+    """Closing a packet socket stalls the daemon, so it must keep a single one."""
+    sockets = lambda: len(open(f"/proc/{net.procs['a'].pid}/net/packet").readlines()) - 1
+    net.config("a", addresses=[f"10.0.0.{n}/24" for n in range(100, 120)])
+    net.spawn("a", [HEIR, "run", f"{net.dir}/a.toml"])
+    until("a is master", lambda: net.owner() == "a")
+    for _ in range(20):
+        assert sockets() == 1, sockets()
+        time.sleep(0.05)
+    until("the client reaches the last address", lambda: net.ping("10.0.0.119"), 3)
+
+
 def test_metrics(net):
     pair(net)
     text = sh(f"ip netns exec {net.id}a curl -s http://127.0.0.1:9650/metrics")

@@ -67,6 +67,51 @@ impl Log {
     }
 }
 
+/// Keeps the notes about addresses that we added. They are written by a thread
+/// of their own, because a busy disk can block a write for seconds.
+#[derive(Clone)]
+struct Notes(Sender<Note>);
+
+struct Note {
+    path: PathBuf,
+    /// `None` removes the file.
+    text: Option<String>,
+    done: Sender<std::io::Result<()>>,
+}
+
+impl Notes {
+    fn start(log: Log) -> Notes {
+        let (tx, rx) = mpsc::channel::<Note>();
+        std::thread::spawn(move || {
+            for n in rx {
+                let result = match &n.text {
+                    Some(text) => std::fs::write(&n.path, text),
+                    None => std::fs::remove_file(&n.path),
+                };
+                // Nobody waits any more if it took too long.
+                if let Err(mpsc::SendError(Err(e))) = n.done.send(result)
+                    && n.text.is_some()
+                {
+                    log.say(format!("cannot write {}: {e}", n.path.display()));
+                }
+            }
+        });
+        Notes(tx)
+    }
+
+    /// Waits for the result for a moment only. In memory, where the files
+    /// belong, that is plenty.
+    fn put(&self, path: &Path, text: Option<String>, wait_ms: u64) -> std::io::Result<()> {
+        let (done, result) = mpsc::channel();
+        let _ = self.0.send(Note {
+            path: path.into(),
+            text,
+            done,
+        });
+        result.recv_timeout(Duration::from_millis(wait_ms)).unwrap_or(Ok(()))
+    }
+}
+
 fn unix_now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
@@ -89,6 +134,7 @@ struct Runner {
     hold: Option<(u64, String)>,
     arp_at: Vec<u64>,
     marker: PathBuf,
+    notes: Notes,
     log: Log,
     /// The other node's settings differ from ours; warn once, not every second.
     mismatch: Option<String>,
@@ -105,7 +151,7 @@ struct Runner {
 }
 
 impl Runner {
-    fn new(cfg: Instance, runtime_dir: &Path, log: Log) -> Runner {
+    fn new(cfg: Instance, runtime_dir: &Path, notes: Notes, log: Log) -> Runner {
         Runner {
             machine: Machine::new(cfg.version, cfg.advert_ms, cfg.preempt, cfg.priority),
             // Not named after the instance, which a reload may rename.
@@ -116,6 +162,7 @@ impl Runner {
             owned: false,
             hold: None,
             arp_at: vec![],
+            notes,
             log,
             mismatch: None,
             since: unix_now(),
@@ -306,7 +353,7 @@ impl Runner {
             .iter()
             .map(|a| format!("{} {a}\n", self.cfg.interface))
             .collect();
-        if let Err(e) = std::fs::write(&self.marker, lines) {
+        if let Err(e) = self.notes.put(&self.marker, Some(lines), 50) {
             self.hold = Some((
                 now + CLAIM_RETRY_MS,
                 format!("cannot write {}: {e}", self.marker.display()),
@@ -349,7 +396,7 @@ impl Runner {
             self.event(f);
         } else {
             self.owned = false;
-            let _ = std::fs::remove_file(&self.marker);
+            let _ = self.notes.put(&self.marker, None, 0);
         }
     }
 
@@ -751,6 +798,7 @@ struct Daemon {
     checkers: Vec<Checker>,
     next_id: u64,
     mail: Mailbox,
+    notes: Notes,
     log: Log,
     started: u64,
 }
@@ -852,7 +900,7 @@ impl Daemon {
                     r.adopt(now, n.clone());
                     r
                 }
-                None => Runner::new(n.clone(), &new.runtime_dir, self.log.clone()),
+                None => Runner::new(n.clone(), &new.runtime_dir, self.notes.clone(), self.log.clone()),
             };
             self.runners.push(runner);
         }
@@ -903,16 +951,18 @@ pub fn run(path: &Path) -> Result<(), String> {
 
     let epoch = Instant::now();
     let clock = || epoch.elapsed().as_millis() as u64;
+    let notes = Notes::start(log.clone());
     let mut d = Daemon {
         runners: config
             .instances
             .iter()
-            .map(|i| Runner::new(i.clone(), &dir, log.clone()))
+            .map(|i| Runner::new(i.clone(), &dir, notes.clone(), log.clone()))
             .collect(),
         checkers: vec![],
         next_id: 0,
         config: Arc::new(config),
         mail,
+        notes,
         log,
         started: unix_now(),
     };
@@ -998,7 +1048,8 @@ pub fn run(path: &Path) -> Result<(), String> {
     for r in &mut d.runners {
         r.stop(now, "heir is stopping");
     }
-    let _ = std::fs::remove_file(&socket_path);
+    // Through the notes thread, so that the removals before it are done too.
+    let _ = d.notes.put(&socket_path, None, 1000);
     d.log.say("heir stopped".into());
     // The logger ends when nobody can write to it any more; don't wait for
     // threads that still hold a copy.
