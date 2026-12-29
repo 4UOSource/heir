@@ -384,7 +384,7 @@ def test_neighbors_ipv6(net):
     mac = lambda n: json.loads(sh(f"ip -n {net.id}{n} -j link show eth0"))[0]["address"]
     entry = lambda: sh(f"ip -n {net.id}c neigh show {net.vip} dev eth0")
     for n in "ab":
-        sh(f"ip netns exec {net.id}{n} sysctl -qw net.ipv6.conf.all.forwarding=1")
+        sh(f"ip netns exec {net.id}{n} sh -c 'echo 1 > /proc/sys/net/ipv6/conf/all/forwarding'")
     pair(net)
     assert net.ping()
     assert mac("a") in entry(), entry()
