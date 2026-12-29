@@ -1,4 +1,7 @@
-# heir
+<a href="https://partilian.github.io/heir/"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/banner-dark.svg">
+  <img src="docs/images/banner-light.svg" alt="heir: when a node falls, another inherits its address" width="100%">
+</picture></a>
 
 [![CI](https://github.com/partilian/heir/actions/workflows/ci.yml/badge.svg)](https://github.com/partilian/heir/actions/workflows/ci.yml)
 
