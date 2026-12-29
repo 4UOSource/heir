@@ -1,12 +1,12 @@
 use crate::check::{self, Tracker};
 use crate::config::{self, Check, Cidr, Config, Instance};
 use crate::machine::{Action, Health, Machine, State};
-use crate::packet::{self, Advert, GROUP, Reject};
+use crate::packet::{self, Advert, IpPacket, Reject};
 use crate::report::{self, Report};
 use crate::sys::{self, VrrpSocket};
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{Read, Write};
-use std::net::{Ipv4Addr, TcpListener};
+use std::net::{IpAddr, TcpListener};
 use std::os::fd::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -119,7 +119,7 @@ fn unix_now() -> u64 {
 struct Net {
     socket: VrrpSocket,
     index: u32,
-    source: Ipv4Addr,
+    source: IpAddr,
     mac: [u8; 6],
 }
 
@@ -155,7 +155,12 @@ impl Runner {
         Runner {
             machine: Machine::new(cfg.version, cfg.advert_ms, cfg.preempt, cfg.priority),
             // Not named after the instance, which a reload may rename.
-            marker: runtime_dir.join(format!("{}-{}.addresses", cfg.interface, cfg.vrid)),
+            marker: runtime_dir.join(format!(
+                "{}-{}{}.addresses",
+                cfg.interface,
+                cfg.vrid,
+                if cfg.is_ipv6() { "-v6" } else { "" }
+            )),
             cfg,
             net: None,
             link_fault: None,
@@ -192,8 +197,34 @@ impl Runner {
         }
     }
 
-    fn is_vip(&self, ip: Ipv4Addr) -> bool {
+    fn is_vip(&self, ip: IpAddr) -> bool {
         self.cfg.addresses.iter().any(|a| a.ip == ip)
+    }
+
+    fn can_send_from(&self, ip: IpAddr) -> bool {
+        let fits = match ip {
+            IpAddr::V4(_) => !self.cfg.is_ipv6(),
+            // RFC 5798 asks for the link-local address, but peers further away
+            // cannot be reached from it.
+            IpAddr::V6(ip) => {
+                let far = |p: &IpAddr| matches!(p, IpAddr::V6(p) if !p.is_unicast_link_local());
+                self.cfg.is_ipv6() && ip.is_unicast_link_local() != self.cfg.peers.iter().any(far)
+            }
+        };
+        fits && !self.is_vip(ip)
+    }
+
+    /// An interface often has several IPv6 addresses. The peers expect the one
+    /// that is most like their own.
+    fn best_source(&self, sources: &[IpAddr]) -> Option<IpAddr> {
+        let (true, Some(IpAddr::V6(peer))) = (self.cfg.is_ipv6(), self.cfg.peers.first()) else {
+            return sources.first().copied();
+        };
+        let common = |ip: &IpAddr| match ip {
+            IpAddr::V6(ip) => (ip.to_bits() ^ peer.to_bits()).leading_zeros(),
+            IpAddr::V4(_) => 0,
+        };
+        sources.iter().copied().max_by_key(common)
     }
 
     /// Looks at the interface: picks the source address, reopens sockets after
@@ -213,11 +244,11 @@ impl Runner {
                 return;
             }
         };
-        let mut sources = found.addresses.iter().map(|a| a.ip).filter(|ip| !self.is_vip(*ip));
-        let first = sources.next();
+        let own = found.addresses.iter().map(|a| a.ip);
+        let sources: Vec<IpAddr> = own.filter(|ip| self.can_send_from(*ip)).collect();
         let source = match &self.net {
-            Some(n) if first.is_some_and(|f| f == n.source) || sources.any(|s| s == n.source) => Some(n.source),
-            _ => first,
+            Some(n) if sources.contains(&n.source) => Some(n.source),
+            _ => self.best_source(&sources),
         };
         let present: Vec<Cidr> = self
             .cfg
@@ -229,7 +260,12 @@ impl Runner {
         self.link_fault = if !found.running {
             Some(format!("interface {name} is down"))
         } else if source.is_none() {
-            Some(format!("interface {name} has no address of its own"))
+            let kind = match (self.cfg.is_ipv6(), self.cfg.peers.is_empty()) {
+                (true, true) => "link-local IPv6 address",
+                (true, false) => "IPv6 address",
+                _ => "address",
+            };
+            Some(format!("interface {name} has no {kind} of its own"))
         } else if let (false, Some(a)) = (self.owned, present.first()) {
             Some(format!("{} is already on {name}, but heir did not put it there", a.ip))
         } else {
@@ -254,7 +290,13 @@ impl Runner {
                     }
                     Err(e) => {
                         self.net = None;
-                        self.link_fault = Some(format!("cannot open a VRRP socket on {name}: {e}"));
+                        // A new IPv6 address can be used only after a second or two.
+                        let new = source.is_ipv6() && e.kind() == std::io::ErrorKind::AddrNotAvailable;
+                        self.link_fault = Some(if new {
+                            format!("the kernel still checks whether {source} on {name} is unique")
+                        } else {
+                            format!("cannot open a VRRP socket on {name}: {e}")
+                        });
                     }
                 }
             } else if let Some(n) = &mut self.net {
@@ -458,7 +500,7 @@ impl Runner {
             addresses: self.cfg.addresses.iter().map(|a| a.ip).collect(),
             password: self.cfg.password_bytes(),
         };
-        let group = [GROUP];
+        let group = [packet::group(net.source)];
         let targets = if self.cfg.peers.is_empty() {
             &group[..]
         } else {
@@ -489,7 +531,7 @@ impl Runner {
             .cfg
             .addresses
             .iter()
-            .find_map(|a| sys::gratuitous_arp(net.index, net.mac, a.ip).err());
+            .find_map(|a| sys::announce(&self.cfg.interface, net.index, net.mac, a.ip).err());
         if let Some(e) = failed {
             self.event(format!("cannot announce the address: {e}"));
         }
@@ -500,8 +542,9 @@ impl Runner {
         // Bounded, so that a flood cannot keep us from sending.
         for _ in 0..64 {
             let Some(net) = &self.net else { return };
-            let n = match net.socket.recv(&mut buf) {
-                Ok(Some(n)) => n,
+            let ip = match net.socket.recv(&mut buf) {
+                Ok(Some(Some(ip))) => ip,
+                Ok(Some(None)) => continue,
                 Ok(None) => return,
                 Err(_) => {
                     self.net = None; // look() opens a new one
@@ -509,7 +552,7 @@ impl Runner {
                 }
             };
             let me = net.source;
-            match self.accept(me, &buf[..n]) {
+            match self.accept(me, &ip) {
                 Ok(None) => {}
                 Ok(Some((peer, ad))) => {
                     self.received += 1;
@@ -533,10 +576,9 @@ impl Runner {
     }
 
     /// `Ok(None)` is a packet that is none of our business.
-    fn accept(&self, me: Ipv4Addr, buf: &[u8]) -> Result<Option<(Ipv4Addr, Advert)>, (Ipv4Addr, Reject)> {
-        let Ok(ip) = packet::parse_ip(buf) else { return Ok(None) };
+    fn accept(&self, me: IpAddr, ip: &IpPacket) -> Result<Option<(IpAddr, Advert)>, (IpAddr, Reject)> {
         let multicast = self.cfg.peers.is_empty();
-        let expected = if multicast { GROUP } else { me };
+        let expected = if multicast { packet::group(me) } else { me };
         if ip.src == me || ip.dst != expected || ip.payload.get(1) != Some(&self.cfg.vrid) {
             return Ok(None);
         }
@@ -564,7 +606,7 @@ impl Runner {
         check().map(|ad| Some((ip.src, ad))).map_err(|why| (ip.src, why))
     }
 
-    fn compare(&mut self, peer: Ipv4Addr, ad: &Advert) {
+    fn compare(&mut self, peer: IpAddr, ad: &Advert) {
         let mut ours: Vec<_> = self.cfg.addresses.iter().map(|a| a.ip).collect();
         let mut theirs = ad.addresses.clone();
         ours.sort();

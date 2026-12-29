@@ -3,8 +3,8 @@
 [![CI](https://github.com/4UOSource/heir/actions/workflows/ci.yml/badge.svg)](https://github.com/4UOSource/heir/actions/workflows/ci.yml)
 
 heir keeps a virtual IP on a healthy Linux node. When the node that holds the
-address fails, another one inherits it. It speaks VRRP, so it can work next to
-keepalived while you replace it node by node.
+address fails, another one inherits it. It speaks VRRP for IPv4 and
+IPv6, so it can work next to keepalived while you replace it node by node.
 
 It can always say why the address is where it is:
 
@@ -122,7 +122,7 @@ Replace the backup node first. Use the same values on both sides:
 
 ## Not there yet
 
-Load balancing (LVS), IPv6, HTTPS checks, notification scripts, moving addresses
+Load balancing (LVS), HTTPS checks, notification scripts, moving addresses
 through cloud APIs.
 
 ## Packages

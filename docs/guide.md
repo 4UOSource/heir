@@ -12,6 +12,7 @@ Stream 9 machines.
 - [Open the firewall](#open-the-firewall)
 - [Configure two nodes](#configure-two-nodes)
 - [Start and look](#start-and-look)
+- [Add IPv6](#add-ipv6)
 - [Try a failure](#try-a-failure)
 - [Change the configuration](#change-the-configuration)
 - [Monitor](#monitor)
@@ -55,20 +56,20 @@ and one free address to share. Install heir on every node.
 **CentOS Stream, RHEL, AlmaLinux, Rocky Linux 9:**
 
 ```
-sudo dnf install https://github.com/4UOSource/heir/releases/download/v0.2.3/heir-0.2.3-1.el9.x86_64.rpm
+sudo dnf install https://github.com/4UOSource/heir/releases/download/v0.3.0/heir-0.3.0-1.el9.x86_64.rpm
 ```
 
 **The same distributions, version 10:**
 
 ```
-sudo dnf install https://github.com/4UOSource/heir/releases/download/v0.2.3/heir-0.2.3-1.el10.x86_64.rpm
+sudo dnf install https://github.com/4UOSource/heir/releases/download/v0.3.0/heir-0.3.0-1.el10.x86_64.rpm
 ```
 
 **Debian and Ubuntu:**
 
 ```
-curl -LO https://github.com/4UOSource/heir/releases/download/v0.2.3/heir_0.2.3-1_amd64.deb
-sudo apt install ./heir_0.2.3-1_amd64.deb
+curl -LO https://github.com/4UOSource/heir/releases/download/v0.3.0/heir_0.3.0-1_amd64.deb
+sudo apt install ./heir_0.3.0-1_amd64.deb
 ```
 
 **Anything else on x86-64:** use the static binary as the
@@ -97,6 +98,9 @@ then run `sudo ufw reload`:
 ```
 -A ufw-before-input -p vrrp -j ACCEPT
 ```
+
+For IPv6, add `-A ufw6-before-input -p vrrp -j ACCEPT` to
+`/etc/ufw/before6.rules` as well. The firewalld rule covers both.
 
 VRRP has no real protection against forged messages. heir ignores messages that
 have none of its addresses, but anyone in the network can send one that does. Use
@@ -150,6 +154,35 @@ node1 has the higher priority, so it is master. The address now answers:
 $ curl http://10.77.0.100/
 hello from node1
 ```
+
+## Add IPv6
+
+IPv6 addresses go into an instance of their own, next to the first one:
+
+```toml
+[[instance]]
+name = "web6"
+interface = "eth0"
+vrid = 51                          # may be the same as for IPv4
+priority = 150
+addresses = ["fd00::100/64"]
+checks = ["nginx"]
+```
+
+Apply it with `sudo heir reload` on both nodes. The two instances work
+separately. With the same priority and the same checks they normally end up on
+the same node, but nothing forces them to.
+
+What is different from IPv4:
+
+- The nodes talk to each other from their link-local addresses, so `heir explain`
+  shows addresses such as `fe80::1`. Every IPv6 interface has one.
+- If you use `peers`, write either the link-local or the other addresses of all
+  nodes, not a mixture. heir sends from the address that is most like theirs.
+- Only VRRP version 3 works, and there is no `password`.
+- After an interface comes up, the kernel first checks for a second or two that
+  its address is unique. heir reports `FAULT` until then.
+- The node does not use the shared address for connections of its own.
 
 ## Try a failure
 
@@ -253,8 +286,12 @@ heir and keepalived understand each other, so you can replace one node at a time
 | `vrrp_script`, `track_script` | `[[check]]`, `checks` |
 | a script with a negative `weight` | `penalty` |
 
-Load balancing (`virtual_server`), IPv6 and `notify` scripts have no counterpart
-yet. If you use them, stay with keepalived for now.
+keepalived can carry IPv6 addresses along in an IPv4 instance with
+`virtual_ipaddress_excluded`. heir cannot: give them an instance of their own on
+all nodes, on the keepalived side too.
+
+Load balancing (`virtual_server`) and `notify` scripts have no counterpart yet.
+If you use them, stay with keepalived for now.
 
 ## Upgrade and remove
 
@@ -284,7 +321,7 @@ running, means that no messages arrive. Check, in this order:
 
 1. The [firewall](#open-the-firewall) on both nodes.
 2. That `interface`, `vrid` and `version` match.
-3. `sudo tcpdump -ni eth0 vrrp` on the backup. The messages of the master must
+3. `sudo tcpdump -ni eth0 'proto 112 or ip6 proto 112'` on the backup. The messages of the master must
    show up once per second. If they don't, the network drops multicast, which is
    common in clouds. Use `peers` to send them directly.
 
@@ -302,11 +339,13 @@ one. Either `addresses` differ by mistake, or another group uses the same `vrid`
 | `there is no interface ...` | compare `interface` with the output of `ip -br addr` |
 | `interface ... is down` | check the cable or the virtual network |
 | `interface ... has no address of its own` | give the node its own address, besides the shared one |
+| `the kernel still checks whether ... is unique` | wait a second or two. If it stays, another machine has the same address |
 | `... is already on ..., but heir did not put it there` | something else manages the address. Remove it from the network settings or stop keepalived, then `ip addr del` |
 
 ### The address moves, but clients still reach the old node
 
-heir announces the new place of the address with ARP. Some clouds and switches
+heir announces the new place of the address with ARP, or with neighbor
+advertisements for IPv6. Some clouds and switches
 ignore that. In a cloud, a shared address usually has to be moved through the
 API of the provider, which heir cannot do yet.
 
@@ -330,14 +369,14 @@ General settings, at the top of the file:
 |---|---|---|
 | `name` | required | letters, digits, `-` and `_` |
 | `interface` | required | the network interface that gets the addresses |
-| `vrid` | required | 1 to 255, the same on all nodes, unique in the network |
-| `addresses` | required | IPv4 addresses with a prefix, the same on all nodes |
+| `vrid` | required | 1 to 255, the same on all nodes, unique in the network for each of IPv4 and IPv6 |
+| `addresses` | required | IPv4 or IPv6 addresses with a prefix, the same on all nodes; one kind per instance |
 | `priority` | `100` | 1 to 254, the highest healthy node is master |
 | `checks` | none | names of the checks that this instance depends on |
 | `preempt` | `true` | take the address back from a node with a lower priority |
 | `advert_ms` | `1000` | time between messages; lower values detect a dead node faster |
 | `peers` | none | addresses of the other nodes, to send to them instead of using multicast |
-| `version` | `3` | VRRP version, 2 or 3 |
+| `version` | `3` | VRRP version, 2 or 3; IPv6 needs 3 |
 | `password` | none | up to 8 characters, version 2 only, sent in clear text |
 
 `[[check]]`, with exactly one of `command`, `tcp` and `http`:

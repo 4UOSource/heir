@@ -1,6 +1,6 @@
 use serde::Deserialize;
 use std::collections::HashSet;
-use std::net::Ipv4Addr;
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Deserialize)]
@@ -34,7 +34,7 @@ pub struct Instance {
     pub addresses: Vec<Cidr>,
     /// Send to these nodes directly instead of using multicast.
     #[serde(default)]
-    pub peers: Vec<Ipv4Addr>,
+    pub peers: Vec<IpAddr>,
     /// Plain-text password, version 2 only (`auth_type PASS` in keepalived).
     pub password: Option<String>,
     #[serde(default)]
@@ -90,7 +90,7 @@ fn yes() -> bool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
 #[serde(try_from = "String")]
 pub struct Cidr {
-    pub ip: Ipv4Addr,
+    pub ip: IpAddr,
     pub prefix: u8,
 }
 
@@ -104,8 +104,9 @@ impl TryFrom<String> for Cidr {
                     prefix: p.parse().ok()?,
                 })
             })
-            .filter(|c| (1..=32).contains(&c.prefix))
-            .ok_or_else(|| format!("\"{s}\" is not an IPv4 address with a prefix, such as 10.0.0.100/24"))
+            .filter(|c| c.prefix > 0 && c.prefix <= if c.ip.is_ipv4() { 32 } else { 128 })
+            .filter(|c| !c.ip.is_multicast() && !c.ip.is_unspecified())
+            .ok_or_else(|| format!("\"{s}\" is not an address with a prefix, such as 10.0.0.100/24 or fd00::100/64"))
     }
 }
 
@@ -116,6 +117,11 @@ impl std::fmt::Display for Cidr {
 }
 
 impl Instance {
+    /// All addresses of an instance belong to one family.
+    pub fn is_ipv6(&self) -> bool {
+        self.addresses.first().is_some_and(|a| a.ip.is_ipv6())
+    }
+
     pub fn password_bytes(&self) -> Option<[u8; 8]> {
         let p = self.password.as_ref()?.as_bytes();
         let mut out = [0; 8];
@@ -132,7 +138,9 @@ pub fn split_url(url: &str) -> Option<(String, &str, &str)> {
     if host.is_empty() || url.contains(|c: char| c.is_whitespace() || c.is_control()) {
         return None;
     }
-    let addr = if host.contains(':') {
+    // An IPv6 address has colons of its own: http://[::1]:8080/
+    let has_port = host.rsplit_once(':').is_some_and(|(_, port)| !port.ends_with(']'));
+    let addr = if has_port {
         host.to_string()
     } else {
         format!("{host}:80")
@@ -195,7 +203,7 @@ impl Config {
             if i.interface.is_empty() || i.interface.len() > 15 {
                 return fail("the interface name must have 1 to 15 characters".into());
             }
-            if i.vrid == 0 || !ids.insert((&i.interface, i.vrid)) {
+            if i.vrid == 0 || !ids.insert((&i.interface, i.vrid, i.is_ipv6())) {
                 return fail("vrid must be 1 to 255 and unique on its interface".into());
             }
             if !(1..=254).contains(&i.priority) {
@@ -219,6 +227,20 @@ impl Config {
             if i.addresses.is_empty() || i.addresses.len() > 255 {
                 return fail("addresses must have 1 to 255 entries".into());
             }
+            let v6 = i.is_ipv6();
+            if i.addresses.iter().any(|a| a.ip.is_ipv6() != v6) {
+                return fail("IPv4 and IPv6 addresses need an [[instance]] each; both may have the same vrid".into());
+            }
+            if i.peers.iter().any(|p| p.is_ipv6() != v6) {
+                return fail("peers and addresses must be of the same kind, IPv4 or IPv6".into());
+            }
+            if v6 && i.version != 3 {
+                return fail("IPv6 needs version 3".into());
+            }
+            // More would not fit into one packet on every network.
+            if v6 && i.addresses.len() > 75 {
+                return fail("an instance can have at most 75 IPv6 addresses".into());
+            }
             for a in &i.addresses {
                 if !addresses.insert(a.ip) {
                     return fail(format!("address {} is used twice", a.ip));
@@ -238,8 +260,8 @@ impl Config {
 impl Instance {
     /// What other nodes know a virtual router by. While it stays the same, an
     /// instance can be changed in place, without letting go of its addresses.
-    pub fn key(&self) -> (&str, u8, u8) {
-        (&self.interface, self.vrid, self.version)
+    pub fn key(&self) -> (&str, u8, u8, bool) {
+        (&self.interface, self.vrid, self.version, self.is_ipv6())
     }
 }
 
@@ -300,7 +322,7 @@ pub fn changes(o: &Instance, n: &Instance) -> Vec<String> {
     };
     let text = |v: &[Cidr]| v.iter().map(|a| a.to_string()).collect();
     list("addresses", text(&o.addresses), text(&n.addresses));
-    let text = |v: &[Ipv4Addr]| v.iter().map(|a| a.to_string()).collect();
+    let text = |v: &[IpAddr]| v.iter().map(|a| a.to_string()).collect();
     list("peers", text(&o.peers), text(&n.peers));
     list("checks", o.checks.clone(), n.checks.clone());
     out
@@ -331,6 +353,7 @@ mod tests {
             ("priority=255", "priority must be"),
             ("version=2\nadvert_ms=500", "whole seconds"),
             ("password='x'", "only with version 2"),
+            ("peers=['fd00::1']", "of the same kind"),
             ("checks=['nope']", "no check named \"nope\""),
             ("peers=['10.0.0.9']", "both an address and a peer"),
             ("[[check]]\nname='a'", "exactly one of"),
@@ -344,10 +367,33 @@ mod tests {
     }
 
     #[test]
+    fn ipv6() {
+        let six = |a: &str| BASE.replace("'10.0.0.9/24'", a).replace("web", "six");
+        // the same vrid may be used once for each family
+        let c = parse(&format!("{BASE}{}", six("'fd00::9/64','fe80::9/64'"))).unwrap();
+        assert!(c.instances[1].is_ipv6() && c.instances[0].key() != c.instances[1].key());
+        for (text, expected) in [
+            (six("'fd00::9/64','10.0.0.8/24'"), "need an [[instance]] each"),
+            (six("'fd00::9/129'"), "with a prefix"),
+            (six("'ff02::9/64'"), "with a prefix"),
+            (six("'fd00::9/64'") + "version=2", "IPv6 needs version 3"),
+            (six("'fd00::9/64'") + "peers=['10.0.0.1']", "of the same kind"),
+        ] {
+            let e = parse(&text).unwrap_err();
+            assert!(e.contains(expected), "{text}: {e}");
+        }
+    }
+
+    #[test]
     fn urls() {
         assert_eq!(split_url("http://a/b?c"), Some(("a:80".into(), "a", "/b?c")));
         assert_eq!(split_url("http://a:81"), Some(("a:81".into(), "a:81", "/")));
         assert_eq!(split_url("http://a/\r\nX: y"), None);
+        assert_eq!(split_url("http://[::1]/"), Some(("[::1]:80".into(), "[::1]", "/")));
+        assert_eq!(
+            split_url("http://[::1]:81/"),
+            Some(("[::1]:81".into(), "[::1]:81", "/"))
+        );
     }
 
     #[test]

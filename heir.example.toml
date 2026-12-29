@@ -15,6 +15,15 @@ checks = ["nginx"]
 # version = 2                     # for keepalived with its default settings
 # password = "secret"             # version 2 only: auth_type PASS
 
+# IPv6 addresses need an instance of their own. The vrid may be the same.
+# [[instance]]
+# name = "web6"
+# interface = "eth0"
+# vrid = 51
+# priority = 150
+# addresses = ["fd00::100/64"]
+# checks = ["nginx"]
+
 [[check]]
 name = "nginx"
 http = "http://127.0.0.1/health"  # or: tcp = "127.0.0.1:80"

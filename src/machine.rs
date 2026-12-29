@@ -3,7 +3,7 @@
 
 use crate::packet::Advert;
 use serde::{Deserialize, Serialize};
-use std::net::Ipv4Addr;
+use std::net::IpAddr;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -38,7 +38,7 @@ pub enum Action {
     },
     /// Another node also claims to be master.
     Conflict {
-        peer: Ipv4Addr,
+        peer: IpAddr,
         priority: u8,
     },
 }
@@ -52,7 +52,7 @@ pub enum Health {
 
 #[derive(Debug, Clone, Copy)]
 pub struct Heard {
-    pub peer: Ipv4Addr,
+    pub peer: IpAddr,
     pub priority: u8,
     pub at: u64,
 }
@@ -139,7 +139,7 @@ impl Machine {
         }
     }
 
-    pub fn on_advert(&mut self, now: u64, me: Ipv4Addr, peer: Ipv4Addr, ad: &Advert) -> Vec<Action> {
+    pub fn on_advert(&mut self, now: u64, me: IpAddr, peer: IpAddr, ad: &Advert) -> Vec<Action> {
         if self.state == State::Fault {
             return vec![];
         }
@@ -214,8 +214,8 @@ impl Machine {
 mod tests {
     use super::*;
 
-    const A: Ipv4Addr = Ipv4Addr::new(10, 0, 0, 1);
-    const B: Ipv4Addr = Ipv4Addr::new(10, 0, 0, 2);
+    const A: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(10, 0, 0, 1));
+    const B: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(10, 0, 0, 2));
 
     fn ad(priority: u8) -> Advert {
         Advert {

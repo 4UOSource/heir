@@ -1,12 +1,12 @@
 //! Everything that talks to the kernel directly. All `unsafe` code lives here.
 
 use crate::config::Cidr;
-use crate::packet::{GROUP, PROTOCOL};
+use crate::packet::{self, GROUP, GROUP6, IpPacket, PROTOCOL};
 use libc::{c_int, c_void};
 use std::ffi::{CStr, CString};
 use std::io::{self, Error};
 use std::mem::{size_of, zeroed};
-use std::net::Ipv4Addr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
@@ -54,12 +54,52 @@ fn in_addr(ip: Ipv4Addr) -> libc::in_addr {
     }
 }
 
-fn sockaddr(ip: Ipv4Addr) -> libc::sockaddr_in {
-    // SAFETY: all-zero is a valid sockaddr_in.
-    let mut sa: libc::sockaddr_in = unsafe { zeroed() };
-    sa.sin_family = libc::AF_INET as u16;
-    sa.sin_addr = in_addr(ip);
-    sa
+fn in6_addr(ip: Ipv6Addr) -> libc::in6_addr {
+    libc::in6_addr { s6_addr: ip.octets() }
+}
+
+/// A socket address of either family, with its length.
+fn sockaddr(ip: IpAddr, index: u32) -> (libc::sockaddr_storage, u32) {
+    // SAFETY: all-zero is valid for each of these structs, and sockaddr_storage
+    // is made to be large and aligned enough for the others.
+    unsafe {
+        let mut out: libc::sockaddr_storage = zeroed();
+        let size = match ip {
+            IpAddr::V4(ip) => {
+                let sa = &mut *(&raw mut out).cast::<libc::sockaddr_in>();
+                sa.sin_family = libc::AF_INET as u16;
+                sa.sin_addr = in_addr(ip);
+                size_of_val(sa)
+            }
+            IpAddr::V6(ip) => {
+                let sa = &mut *(&raw mut out).cast::<libc::sockaddr_in6>();
+                sa.sin6_family = libc::AF_INET6 as u16;
+                sa.sin6_addr = in6_addr(ip);
+                // Link-local addresses exist on every interface: say which one.
+                if ip.is_unicast_link_local() || ip.is_multicast() {
+                    sa.sin6_scope_id = index;
+                }
+                size_of_val(sa)
+            }
+        };
+        (out, size as u32)
+    }
+}
+
+fn send_to(fd: &OwnedFd, to: IpAddr, index: u32, data: &[u8]) -> io::Result<()> {
+    let (sa, len) = sockaddr(to, index);
+    // SAFETY: both pointer/length pairs describe live values.
+    cvt(unsafe {
+        libc::sendto(
+            fd.as_raw_fd(),
+            data.as_ptr().cast(),
+            data.len(),
+            0,
+            (&raw const sa).cast(),
+            len,
+        )
+    })
+    .map(drop)
 }
 
 fn to_device(fd: &OwnedFd, interface: &str) -> io::Result<()> {
@@ -72,69 +112,174 @@ fn to_device(fd: &OwnedFd, interface: &str) -> io::Result<()> {
 pub struct VrrpSocket {
     rx: OwnedFd,
     tx: OwnedFd,
+    index: u32,
+    ipv6: bool,
 }
 
 impl VrrpSocket {
-    pub fn open(interface: &str, index: u32, source: Ipv4Addr, multicast: bool) -> io::Result<VrrpSocket> {
-        let proto = c_int::from(PROTOCOL);
-        let rx = socket(libc::AF_INET, libc::SOCK_RAW | libc::SOCK_NONBLOCK, proto)?;
-        to_device(&rx, interface)?;
-        let group = libc::ip_mreqn {
-            imr_multiaddr: in_addr(GROUP),
-            imr_address: in_addr(source),
-            imr_ifindex: index as c_int,
+    pub fn open(interface: &str, index: u32, source: IpAddr, multicast: bool) -> io::Result<VrrpSocket> {
+        let family = if source.is_ipv4() {
+            libc::AF_INET
+        } else {
+            libc::AF_INET6
         };
-        if multicast {
-            setopt(&rx, libc::IPPROTO_IP, libc::IP_ADD_MEMBERSHIP, &group)?;
-        }
-        let tx = socket(libc::AF_INET, libc::SOCK_RAW | libc::SOCK_NONBLOCK, proto)?;
-        to_device(&tx, interface)?;
+        let open = || -> io::Result<OwnedFd> {
+            let fd = socket(family, libc::SOCK_RAW | libc::SOCK_NONBLOCK, PROTOCOL.into())?;
+            to_device(&fd, interface)?;
+            Ok(fd)
+        };
+        let (rx, tx) = (open()?, open()?);
         // This socket only sends; keep its receive queue from filling up.
         setopt(&tx, libc::SOL_SOCKET, libc::SO_RCVBUF, &0i32)?;
-        setopt(&tx, libc::IPPROTO_IP, libc::IP_MULTICAST_IF, &group)?;
-        setopt(&tx, libc::IPPROTO_IP, libc::IP_MULTICAST_LOOP, &0i32)?;
-        setopt(&tx, libc::IPPROTO_IP, libc::IP_MULTICAST_TTL, &255i32)?;
-        setopt(&tx, libc::IPPROTO_IP, libc::IP_TTL, &255i32)?;
-        setopt(&tx, libc::IPPROTO_IP, libc::IP_TOS, &0xc0i32)?;
-        let sa = sockaddr(source);
+        match source {
+            IpAddr::V4(source) => {
+                let ip = libc::IPPROTO_IP;
+                let group = libc::ip_mreqn {
+                    imr_multiaddr: in_addr(GROUP),
+                    imr_address: in_addr(source),
+                    imr_ifindex: index as c_int,
+                };
+                if multicast {
+                    setopt(&rx, ip, libc::IP_ADD_MEMBERSHIP, &group)?;
+                }
+                setopt(&tx, ip, libc::IP_MULTICAST_IF, &group)?;
+                setopt(&tx, ip, libc::IP_MULTICAST_LOOP, &0i32)?;
+                setopt(&tx, ip, libc::IP_MULTICAST_TTL, &255i32)?;
+                setopt(&tx, ip, libc::IP_TTL, &255i32)?;
+                setopt(&tx, ip, libc::IP_TOS, &0xc0i32)?;
+            }
+            IpAddr::V6(_) => {
+                let ip = libc::IPPROTO_IPV6;
+                let group = libc::ipv6_mreq {
+                    ipv6mr_multiaddr: in6_addr(GROUP6),
+                    ipv6mr_interface: index,
+                };
+                if multicast {
+                    setopt(&rx, ip, libc::IPV6_ADD_MEMBERSHIP, &group)?;
+                }
+                // Raw IPv6 sockets don't deliver the header, so ask for its fields.
+                setopt(&rx, ip, libc::IPV6_RECVPKTINFO, &1i32)?;
+                setopt(&rx, ip, libc::IPV6_RECVHOPLIMIT, &1i32)?;
+                setopt(&tx, ip, libc::IPV6_MULTICAST_IF, &index)?;
+                setopt(&tx, ip, libc::IPV6_MULTICAST_LOOP, &0i32)?;
+                setopt(&tx, ip, libc::IPV6_MULTICAST_HOPS, &255i32)?;
+                setopt(&tx, ip, libc::IPV6_UNICAST_HOPS, &255i32)?;
+                setopt(&tx, ip, libc::IPV6_TCLASS, &0xc0i32)?;
+            }
+        }
+        let (sa, len) = sockaddr(source, index);
         // SAFETY: `sa` outlives the call and the length matches it.
-        cvt(unsafe { libc::bind(tx.as_raw_fd(), (&raw const sa).cast(), size_of_val(&sa) as u32) } as isize)?;
-        Ok(VrrpSocket { rx, tx })
+        cvt(unsafe { libc::bind(tx.as_raw_fd(), (&raw const sa).cast(), len) } as isize)?;
+        Ok(VrrpSocket {
+            rx,
+            tx,
+            index,
+            ipv6: source.is_ipv6(),
+        })
     }
 
     pub fn fd(&self) -> RawFd {
         self.rx.as_raw_fd()
     }
 
-    /// Returns `None` when nothing is waiting.
-    pub fn recv(&self, buf: &mut [u8]) -> io::Result<Option<usize>> {
-        // SAFETY: the pointer and length describe `buf`.
-        match cvt(unsafe { libc::recv(self.rx.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len(), 0) }) {
-            Ok(n) => Ok(Some(n)),
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(None),
-            Err(e) => Err(e),
+    /// Returns `None` when nothing is waiting, and `Some(None)` for something
+    /// that is not a VRRP packet.
+    pub fn recv<'a>(&self, buf: &'a mut [u8]) -> io::Result<Option<Option<IpPacket<'a>>>> {
+        // Aligned for the control messages, and larger than the two we ask for.
+        let mut control = [0u64; 32];
+        // SAFETY: all-zero is valid for these structs. The pointers in `msg`
+        // describe `from`, `buf` and `control`, which outlive the call; the
+        // CMSG macros stay within what the kernel says it has written.
+        unsafe {
+            let mut from: libc::sockaddr_in6 = zeroed();
+            let mut iov = libc::iovec {
+                iov_base: buf.as_mut_ptr().cast(),
+                iov_len: buf.len(),
+            };
+            let mut msg: libc::msghdr = zeroed();
+            msg.msg_name = (&raw mut from).cast();
+            msg.msg_namelen = size_of_val(&from) as u32;
+            msg.msg_iov = &raw mut iov;
+            msg.msg_iovlen = 1;
+            msg.msg_control = control.as_mut_ptr().cast();
+            msg.msg_controllen = size_of_val(&control) as _;
+            let n = match cvt(libc::recvmsg(self.rx.as_raw_fd(), &raw mut msg, 0)) {
+                Ok(n) => n,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(None),
+                Err(e) => return Err(e),
+            };
+            if !self.ipv6 {
+                return Ok(Some(packet::parse_ip(&buf[..n]).ok()));
+            }
+            let (mut dst, mut ttl) = (None, 0);
+            let mut c = libc::CMSG_FIRSTHDR(&raw const msg);
+            while let Some(head) = c.as_ref() {
+                let data = libc::CMSG_DATA(c);
+                match (head.cmsg_level, head.cmsg_type) {
+                    (libc::IPPROTO_IPV6, libc::IPV6_PKTINFO) => {
+                        let info = data.cast::<libc::in6_pktinfo>().read_unaligned();
+                        dst = Some(Ipv6Addr::from(info.ipi6_addr.s6_addr));
+                    }
+                    (libc::IPPROTO_IPV6, libc::IPV6_HOPLIMIT) => {
+                        ttl = data.cast::<c_int>().read_unaligned() as u8;
+                    }
+                    _ => {}
+                }
+                c = libc::CMSG_NXTHDR(&raw const msg, c);
+            }
+            Ok(Some(dst.map(|dst| IpPacket {
+                src: Ipv6Addr::from(from.sin6_addr.s6_addr).into(),
+                dst: dst.into(),
+                ttl,
+                payload: &buf[..n],
+            })))
         }
     }
 
-    pub fn send(&self, to: Ipv4Addr, data: &[u8]) -> io::Result<()> {
-        let sa = sockaddr(to);
-        // SAFETY: both pointer/length pairs describe live values.
-        cvt(unsafe {
-            libc::sendto(
-                self.tx.as_raw_fd(),
-                data.as_ptr().cast(),
-                data.len(),
-                0,
-                (&raw const sa).cast(),
-                size_of_val(&sa) as u32,
-            )
-        })
-        .map(drop)
+    pub fn send(&self, to: IpAddr, data: &[u8]) -> io::Result<()> {
+        send_to(&self.tx, to, self.index, data)
     }
 }
 
-/// Tells the network that `ip` now lives at `mac`.
-pub fn gratuitous_arp(index: u32, mac: [u8; 6], ip: Ipv4Addr) -> io::Result<()> {
+/// Tells the network that `ip` now lives at `mac` on this interface.
+pub fn announce(interface: &str, index: u32, mac: [u8; 6], ip: IpAddr) -> io::Result<()> {
+    match ip {
+        IpAddr::V4(ip) => gratuitous_arp(index, mac, ip),
+        IpAddr::V6(ip) => neighbor_advertisement(interface, index, mac, ip),
+    }
+}
+
+/// The IPv6 counterpart of a gratuitous ARP, RFC 4861 section 7.2.6.
+fn neighbor_advertisement(interface: &str, index: u32, mac: [u8; 6], ip: Ipv6Addr) -> io::Result<()> {
+    static NDP: OnceLock<OwnedFd> = OnceLock::new();
+    let fd = match NDP.get() {
+        Some(fd) => fd,
+        None => {
+            let new = socket(
+                libc::AF_INET6,
+                libc::SOCK_RAW | libc::SOCK_NONBLOCK,
+                libc::IPPROTO_ICMPV6,
+            )?;
+            setopt(&new, libc::SOL_SOCKET, libc::SO_RCVBUF, &0i32)?;
+            // Neighbors ignore it if it could have come through a router.
+            setopt(&new, libc::IPPROTO_IPV6, libc::IPV6_MULTICAST_HOPS, &255i32)?;
+            NDP.get_or_init(|| new)
+        }
+    };
+    // A router must say that it is one, or the neighbors drop it as a gateway.
+    let forwarding = std::fs::read(format!("/proc/sys/net/ipv6/conf/{interface}/forwarding"));
+    let router = forwarding.is_ok_and(|f| f.first().is_some_and(|b| *b != b'0'));
+    const OVERRIDE: u8 = 0x20;
+    // The kernel fills in the checksum of ICMPv6.
+    let mut msg = vec![136, 0, 0, 0, OVERRIDE | if router { 0x80 } else { 0 }, 0, 0, 0];
+    msg.extend(ip.octets());
+    msg.extend([2, 1]); // option: the link-layer address of the target
+    msg.extend(mac);
+    let everyone = Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0, 1);
+    send_to(fd, everyone.into(), index, &msg)
+}
+
+fn gratuitous_arp(index: u32, mac: [u8; 6], ip: Ipv4Addr) -> io::Result<()> {
     // Opened once and never closed: closing a packet socket makes the kernel
     // wait for all CPUs, on a busy machine for hundreds of milliseconds.
     static ARP: OnceLock<OwnedFd> = OnceLock::new();
@@ -216,8 +361,17 @@ pub fn interface(name: &str) -> io::Result<Option<Interface>> {
                         .as_ref()
                         .map_or(u32::MAX, |m| m.sin_addr.s_addr);
                     out.addresses.push(Cidr {
-                        ip: Ipv4Addr::from(u32::from_be(ip)),
+                        ip: Ipv4Addr::from(u32::from_be(ip)).into(),
                         prefix: mask.count_ones() as u8,
+                    });
+                }
+                libc::AF_INET6 => {
+                    let ip = (*i.ifa_addr.cast::<libc::sockaddr_in6>()).sin6_addr.s6_addr;
+                    let mask = i.ifa_netmask.cast::<libc::sockaddr_in6>().as_ref();
+                    let mask = mask.map_or([0xff; 16], |m| m.sin6_addr.s6_addr);
+                    out.addresses.push(Cidr {
+                        ip: Ipv6Addr::from(ip).into(),
+                        prefix: u128::from_be_bytes(mask).count_ones() as u8,
                     });
                 }
                 libc::AF_PACKET => {
@@ -241,19 +395,36 @@ pub fn set_address(index: u32, addr: Cidr, present: bool) -> io::Result<()> {
         (libc::RTM_DELADDR, 0)
     };
     let flags = (flags | libc::NLM_F_REQUEST | libc::NLM_F_ACK) as u16;
-    let mut msg = Vec::with_capacity(40);
-    msg.extend(40u32.to_ne_bytes());
+    let (family, ip) = match addr.ip {
+        IpAddr::V4(ip) => (libc::AF_INET, ip.octets().to_vec()),
+        IpAddr::V6(ip) => (libc::AF_INET6, ip.octets().to_vec()),
+    };
+    let v6 = addr.ip.is_ipv6();
+    // Skip the search for duplicates, which would hold up the address for a second.
+    let address_flags = if v6 { libc::IFA_F_NODAD as u8 } else { 0 };
+    let mut body = vec![family as u8, addr.prefix, address_flags, 0]; // global scope
+    body.extend(index.to_ne_bytes());
+    let mut attribute = |kind: u16, data: &[u8]| {
+        body.extend((data.len() as u16 + 4).to_ne_bytes());
+        body.extend(kind.to_ne_bytes());
+        body.extend(data);
+    };
+    attribute(libc::IFA_LOCAL, &ip);
+    attribute(libc::IFA_ADDRESS, &ip);
+    if v6 && present {
+        // Valid forever but not preferred: the node must not open connections
+        // of its own from an address that may move away.
+        let (preferred, valid, created, updated) = (0u32, u32::MAX, 0u32, 0u32);
+        let info = [preferred, valid, created, updated].map(u32::to_ne_bytes).concat();
+        attribute(libc::IFA_CACHEINFO, &info);
+    }
+    let mut msg = Vec::with_capacity(16 + body.len());
+    msg.extend((16 + body.len() as u32).to_ne_bytes());
     msg.extend(kind.to_ne_bytes());
     msg.extend(flags.to_ne_bytes());
     msg.extend(1u32.to_ne_bytes()); // sequence
     msg.extend(0u32.to_ne_bytes()); // port
-    msg.extend([libc::AF_INET as u8, addr.prefix, 0, 0]); // flags, global scope
-    msg.extend(index.to_ne_bytes());
-    for attribute in [libc::IFA_LOCAL, libc::IFA_ADDRESS] {
-        msg.extend(8u16.to_ne_bytes());
-        msg.extend(attribute.to_ne_bytes());
-        msg.extend(addr.ip.octets());
-    }
+    msg.extend(body);
     let fd = socket(libc::AF_NETLINK, libc::SOCK_RAW, libc::NETLINK_ROUTE)?;
     // Never let a silent kernel stop the advertisements.
     let wait = libc::timeval {

@@ -1,6 +1,6 @@
 [package]
 name = "heir"
-version = "0.2.3"
+version = "0.3.0"
 edition = "2024"
 description = "Keeps a virtual IP on a healthy node, and can explain why it is there"
 license = "GPL-2.0-or-later"

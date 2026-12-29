@@ -5,7 +5,7 @@ Needs root, iproute2, ping and keepalived. Meant for a throwaway container:
   python3 tests/net.py target/debug/heir [test name ...]
 Every test gets its own network, so they run at the same time.
 """
-import json, os, signal, subprocess, sys, tempfile, time, traceback
+import inspect, json, os, signal, subprocess, sys, tempfile, time, traceback
 from concurrent.futures import ThreadPoolExecutor
 
 HEIR = os.path.abspath(sys.argv[1])
@@ -38,8 +38,10 @@ def stays(what, cond, seconds):
 class Net:
     """Nodes a and b and a client c on one bridge, which has its own namespace."""
 
-    def __init__(self, name):
+    def __init__(self, name, six=False):
         self.id = name
+        self.six = six
+        self.vip, self.prefix = ("fd00::100", "/64") if six else (VIP, "/24")
         self.dir = tempfile.mkdtemp()
         self.procs = {}
         sh(f"ip netns add {name}sw && ip -n {name}sw link add name sw0 type bridge && ip -n {name}sw link set sw0 up")
@@ -48,6 +50,10 @@ class Net:
             sh(f"ip netns add {ns} && ip -n {ns} link set lo up")
             sh(f"ip -n {name}sw link add p{n} type veth peer name eth0 netns {ns}")
             sh(f"ip -n {name}sw link set p{n} master sw0 up")
+            if six:
+                # link-local addresses that are easy to read, instead of random ones
+                sh(f"ip -n {ns} link set eth0 addrgenmode none")
+                sh(f"ip -n {ns} addr add fd00::{i}/64 dev eth0 nodad && ip -n {ns} addr add fe80::{i}/64 dev eth0 nodad")
             sh(f"ip -n {ns} addr add 10.0.0.{i}/24 dev eth0 && ip -n {ns} link set eth0 up")
 
     def close(self):
@@ -62,7 +68,8 @@ class Net:
         self.procs[n] = subprocess.Popen(
             ["ip", "netns", "exec", f"{self.id}{n}", *argv], stdout=log, stderr=log)
 
-    def config(self, n, priority=150, extra="", tail="", advert=200, addresses=(VIP + "/24",), name="web", vrid=51):
+    def config(self, n, priority=150, extra="", tail="", advert=200, addresses=None, name="web", vrid=51):
+        addresses = addresses or [self.vip + self.prefix]
         with open(f"{self.dir}/{n}.toml", "w") as f:
             f.write(f"""runtime_dir = "{self.dir}/{n}"
 [[instance]]
@@ -91,7 +98,7 @@ vrrp_instance web {{
   virtual_router_id 51
   priority {priority}
   advert_int 1
-  virtual_ipaddress {{ {VIP}/24 }}
+  virtual_ipaddress {{ {self.vip}{self.prefix} }}
   {body}
 }}""")
         os.chmod(path, 0o644)
@@ -100,7 +107,7 @@ vrrp_instance web {{
 
     def cli(self, n, *args):
         return subprocess.run([HEIR, *args, "--socket", f"{self.dir}/{n}/heir.sock"],
-                              capture_output=True, text=True).stdout
+                              capture_output=True, text=True).stdout.replace("fe80::", "fd00::")
 
     def reload(self, n, *args):
         """Returns the exit code and what heir reload printed."""
@@ -109,8 +116,8 @@ vrrp_instance web {{
         return r.returncode, r.stdout + r.stderr
 
     def addresses(self, n):
-        out = json.loads(sh(f"ip -n {self.id}{n} -4 -j addr show eth0"))
-        return {a["local"] for i in out for a in i.get("addr_info", [])}
+        out = json.loads(sh(f"ip -n {self.id}{n} {'-6' if self.six else '-4'} -j addr show eth0"))
+        return {a["local"] for i in out for a in i.get("addr_info", []) if not a["local"].startswith("fe80")}
 
     def report(self, n):
         out = self.cli(n, "status", "--json")
@@ -121,12 +128,13 @@ vrrp_instance web {{
         return r and r["state"]
 
     def has(self, n):
-        return f"inet {VIP}/" in sh(f"ip -n {self.id}{n} -4 addr show eth0", check=False)
+        return f" {self.vip}/" in sh(f"ip -n {self.id}{n} addr show eth0", check=False)
 
     def owner(self):
         return "".join(n for n in "ab" if self.has(n))
 
-    def ping(self, target=VIP):
+    def ping(self, target=None):
+        target = target or self.vip
         return subprocess.run(["ip", "netns", "exec", f"{self.id}c", "ping", "-c1", "-W1", "-q", target],
                               capture_output=True).returncode == 0
 
@@ -259,7 +267,9 @@ def test_claim_race(net):
         sh(f"ip -n {net.id}sw link set pb master sw0 up")
         sh(f"ip -n {net.id}b addr add 10.0.0.2/24 dev eth0 && ip -n {net.id}b link set eth0 up")
         took = until("b has the address", lambda: net.owner() == "b" and net.state("b") == "master")
-        assert took < 3, took
+        # with IPv6, the kernel first checks the new link-local address for duplicates
+        assert took < (5 if net.six else 3), took
+        assert "Cannot assign" not in net.cli("b", "explain")
         net.stop("a")
         net.stop("b")
 
@@ -369,6 +379,46 @@ def test_one_arp_socket(net):
     until("the client reaches the last address", lambda: net.ping("10.0.0.119"), 3)
 
 
+def test_neighbors_ipv6(net):
+    """Clients learn the new place at once, and a router stays a router."""
+    mac = lambda n: json.loads(sh(f"ip -n {net.id}{n} -j link show eth0"))[0]["address"]
+    entry = lambda: sh(f"ip -n {net.id}c neigh show {net.vip} dev eth0")
+    for n in "ab":
+        sh(f"ip netns exec {net.id}{n} sysctl -qw net.ipv6.conf.all.forwarding=1")
+    pair(net)
+    assert net.ping()
+    assert mac("a") in entry(), entry()
+    net.stop("a")
+    until("b is master", lambda: net.state("b") == "master")
+    # no ping here: only the announcement can have told the client
+    until("the client knows b", lambda: mac("b") in entry(), 0.5)
+    assert "router" in entry(), entry()
+    # the node does not use the shared address for connections of its own
+    route = sh(f"ip -n {net.id}b -6 route get fd00::3")
+    assert "src fd00::2 " in route, route
+
+
+def test_both_families_ipv6(net):
+    """One daemon holds an IPv4 and an IPv6 address, with the same vrid."""
+    second = '[[instance]]\nname = "four"\ninterface = "eth0"\nvrid = 51\npriority = {}\nadvert_ms = 200\naddresses = ["10.0.0.100/24"]\n'
+    for n, priority in (("a", 150), ("b", 100)):
+        net.config(n, priority, tail=second.format(priority))
+        net.spawn(n, [HEIR, "run", f"{net.dir}/{n}.toml"])
+        until(f"heir {n} answers", lambda: net.state(n))
+    both = lambda n: net.has(n) and "inet 10.0.0.100/" in sh(f"ip -n {net.id}{n} addr show eth0")
+    until("a has both", lambda: both("a") and not net.has("b"))
+    assert net.ping() and net.ping("10.0.0.100")
+    net.stop("a", signal.SIGKILL)
+    sh(f"ip -n {net.id}sw link set pa down")
+    until("b has both", lambda: both("b"), 3)
+    until("the client reaches both", lambda: net.ping() and net.ping("10.0.0.100"), 3)
+    assert "ignoring" not in net.cli("b", "explain")
+    sh(f"ip -n {net.id}sw link set pa up")
+    net.spawn("a", [HEIR, "run", f"{net.dir}/a.toml"])
+    until("a has both again", lambda: both("a") and not net.has("b"))
+    assert open(f"{net.dir}/a.log").read().count("left by an earlier run") == 2
+
+
 def test_metrics(net):
     pair(net)
     text = sh(f"ip netns exec {net.id}a curl -s http://127.0.0.1:9650/metrics")
@@ -386,8 +436,8 @@ class Untouched:
     """Fails if the kernel reports that the address left node n, even briefly,
     or if any instance changed its state."""
 
-    def __init__(self, net, n="a", ip=VIP):
-        self.net, self.n, self.ip = net, n, ip
+    def __init__(self, net, n="a", ip=None):
+        self.net, self.n, self.ip = net, n, ip or net.vip
 
     def __enter__(self):
         self.before = [self.net.report(n)["transitions"] for n in "ab"]
@@ -579,12 +629,28 @@ def test_ka_unicast_heir_first(net): interop(net, 3, UNI, 'peers = ["10.0.0.2"]'
 def test_ka_unicast_ka_first(net): interop(net, 3, UNI, 'peers = ["10.0.0.2"]', heir_first=False)
 
 
+def over_ipv6(test):
+    """The same test with IPv6 addresses in place of the IPv4 ones."""
+    source = inspect.getsource(test)
+    for old, new in (("10.0.0.", "fd00::"), ("10.9.0.", "fd09::"), ("/24", "/64"), ("eth0-51.", "eth0-51-v6."),
+                     (test.__name__, "translated")):
+        source = source.replace(old, new)
+    scope = dict(globals(), VIP="fd00::100", UNI=UNI.replace("10.0.0.", "fd00::"))
+    exec(source, scope)
+    return scope["translated"]
+
+
+# These are about something that IPv6 does not have, or don't use addresses.
+IPV4_ONLY = {"password", "strangers", "one_arp_socket", "metrics", "ka_v2_heir_first", "ka_v2_ka_first", "ka_v2_plain",
+             "neighbors_ipv6", "both_families_ipv6"}
+
+
 def run(item):
     n, (name, test) = item
     net = None
     start = time.monotonic()
     try:
-        net = Net(f"t{n}")
+        net = Net(f"t{n}", name.endswith("_ipv6"))
         test(net)
         return name, True, f"{time.monotonic() - start:.1f} s"
     except Exception:
@@ -601,6 +667,7 @@ def run(item):
 if __name__ == "__main__":
     wanted = sys.argv[2:]
     tests = [(k[5:], v) for k, v in list(globals().items()) if k.startswith("test_")]
+    tests += [(n + "_ipv6", over_ipv6(t)) for n, t in tests if n not in IPV4_ONLY]
     tests = [t for t in tests if not wanted or t[0] in wanted]
     with ThreadPoolExecutor(6) as pool:
         results = list(pool.map(run, enumerate(tests)))

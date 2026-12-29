@@ -5,7 +5,7 @@ use crate::machine::State;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt::Write;
-use std::net::Ipv4Addr;
+use std::net::IpAddr;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Report {
@@ -41,7 +41,7 @@ pub struct Instance {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Heard {
-    pub peer: Ipv4Addr,
+    pub peer: IpAddr,
     pub priority: u8,
     pub age_ms: u64,
 }
