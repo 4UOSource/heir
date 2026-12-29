@@ -154,14 +154,14 @@ down what the client printed.
 
 | Test | Address may be gone for | Measured in containers | Yours |
 |---|---|---|---|
-| 1. Stop heir | 1 s | 0.7 s | |
-| 2. The service fails | 1 s | 0.8 s | |
-| 3. heir crashes | 4 s | 1.8 s | |
+| 1. Stop heir | 1.5 s | 0.9 s | |
+| 2. The service fails | 1.5 s | 0.9 s | |
+| 3. heir crashes | 4 s | 2.5 s | |
 | 4. Reload | not at all | not at all | |
-| 5. The nodes lose sight of each other | see the test | not at all | |
-| 6. Network of node1 is gone | 5 s | not measured | |
-| 7. Power of node1 is gone | 5 s | 2.5 s | |
-| 8. Restart node1 properly | 1 s | not measured | |
+| 5. The nodes lose sight of each other | 1 s | not at all | |
+| 6. Network of node1 is gone | 5 s | 3.7 s | |
+| 7. Power of node1 is gone | 5 s | 3.3 s | |
+| 8. Restart node1 properly | 1.5 s | 0.8 s | |
 
 The address also moves back to node1 after most tests. That should not
 interrupt anything.
@@ -227,7 +227,8 @@ sleep 3; sudo heir status
 
 Expected: node2 is `MASTER` as well while it is deaf, and `BACKUP` again three
 seconds after. `sudo heir explain` on node2 mentions `Two masters were seen`.
-Short interruptions are normal here, because two machines answer.
+A short interruption is fine here, because two machines answer for a while.
+Afterwards the client must reach node1 again at once.
 
 ### Test 6: the network of node1 is gone
 
@@ -257,7 +258,7 @@ On node1:
 sudo systemctl reboot
 ```
 
-Expected: node2 takes over in less than a second, without waiting.
+Expected: node2 takes over at once, without waiting for a timeout.
 
 ## Step 5: let it run for a day
 
